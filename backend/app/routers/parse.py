@@ -160,6 +160,83 @@ def parse_bilibili(body: dict, request: Request, user: User = Depends(get_curren
         raise HTTPException(400, str(e))
 
 
+@router.post("/douyin")
+def parse_douyin(body: dict, request: Request, user: User = Depends(get_current_user), db: SASession = Depends(get_db)):
+    """抖音链接解析：短链 / 分享页 / 作品页。返回标题、作者、无水印视频清晰度档位或图集无水印原图列表。"""
+    url = (body or {}).get("url", "")
+    if not url:
+        raise HTTPException(400, "缺少 url")
+    from ..adapters import douyin
+    from ..cookie_store import resolve_cookie
+
+    cookie, cookie_source = resolve_cookie("douyin", user)
+    try:
+        data = douyin.probe(url, cookie=cookie)
+        data["has_cookie"] = bool(cookie)
+        data["cookie_source"] = cookie_source
+        data["url"] = url
+        rec = {
+            "title": data.get("title"),
+            "is_note": data.get("is_note"),
+            "image_count": data.get("image_count"),
+            "qualities": [q.get("id") for q in (data.get("qualities") or [])],
+            "aweme_id": data.get("aweme_id"),
+        }
+        db.add(ParseRecord(source_type="douyin", raw_input=url[:2000], links_found=1, links_valid=1, result=json.dumps(rec, ensure_ascii=False), created_by=user.id))
+        db.commit()
+        write_op_log(module="parse", action="probe_douyin", obj=url[:200], user=user, ip=get_client_ip(request), ua=get_client_ua(request), detail=f"解析成功：{data.get('title')}（{'图集 ' + str(data.get('image_count')) + ' 张' if data.get('is_note') else '视频 ' + str(len(data.get('qualities') or [])) + ' 档'}）")
+        return ok(data)
+    except douyin.DouyinAdapterError as e:
+        write_op_log(module="parse", action="probe_douyin", obj=url[:200], result="failure", user=user, ip=get_client_ip(request), ua=get_client_ua(request), detail=f"[{e.code}] {e.message}")
+        # 明确状态返回，不伪装成功
+        raise HTTPException(400, f"[{e.code}] {e.message}")
+
+
+@router.post("/sph")
+def parse_sph(body: dict, request: Request, user: User = Depends(get_current_user), db: SASession = Depends(get_db)):
+    """微信视频号分享链接解析：仅支持 https://weixin.qq.com/sph/<id>（可夹在分享文案中）。
+
+    返回标题/描述/作者/封面/时长/清晰度档位；不下发视频直链（直链有时效，下载阶段会重新解析）。
+    需要用户在设置中保存个人「视频号 Cookie」（腾讯元宝 yuanbao.tencent.com 登录 Cookie）。
+    """
+    raw = str((body or {}).get("url") or (body or {}).get("text") or "")
+    if not raw.strip():
+        raise HTTPException(400, "缺少 url")
+    from ..adapters import sph
+    from ..cookie_store import resolve_cookie
+
+    cookie, cookie_source = resolve_cookie("wechat", user)
+    try:
+        share_url = sph.normalize_share_link(raw)
+        data = sph.probe(share_url, cookie=cookie)
+        data["has_cookie"] = bool(cookie)
+        data["cookie_source"] = cookie_source
+        data["has_playable"] = bool(data.get("qualities"))
+        data["url"] = share_url
+        data["raw_input"] = raw[:2000]
+        rec = {
+            "title": data.get("title"),
+            "uploader": data.get("uploader"),
+            "duration": data.get("duration"),
+            "qualities": [q.get("id") for q in (data.get("qualities") or [])],
+            "has_playable": bool(data.get("qualities")),
+            "share_url": share_url,
+        }
+        db.add(ParseRecord(source_type="sph", raw_input=share_url, links_found=1, links_valid=1, result=json.dumps(rec, ensure_ascii=False), created_by=user.id))
+        db.commit()
+        detail = (
+            f"解析成功：{data.get('title')}（视频 {len(data.get('qualities') or [])} 档）"
+            if data.get("qualities")
+            else f"仅公开基础信息：{data.get('title')}（未取得视频流，需更新元宝 Cookie）"
+        )
+        write_op_log(module="parse", action="probe_sph", obj=share_url[:200], user=user, ip=get_client_ip(request), ua=get_client_ua(request), detail=detail)
+        return ok(data)
+    except sph.SphAdapterError as e:
+        write_op_log(module="parse", action="probe_sph", obj=raw[:200], result="failure", user=user, ip=get_client_ip(request), ua=get_client_ua(request), detail=f"[{e.code}] {e.message}")
+        # 明确状态返回，不伪装成功；凭证类错误文案与规格一致
+        raise HTTPException(400, f"[{e.code}] {e.message}")
+
+
 @router.post("/quark")
 def parse_quark(body: dict, request: Request, user: User = Depends(get_current_user), db: SASession = Depends(get_db)):
     url = (body or {}).get("url", "")
@@ -280,6 +357,16 @@ def confirm_create(body: list[ParseConfirmReq], request: Request, user: User = D
     created = []
     skipped = []
     for item in body:
+        # 视频号：先规范化分享链接，再进入重复检查/建任务（重复比对使用规范化后的链接）
+        if item.source_type == "sph":
+            from ..adapters import sph as _sph
+
+            try:
+                share_url = _sph.normalize_share_link(item.source_url)
+            except _sph.SphAdapterError as e:
+                skipped.append({"url": item.source_url, "reason": f"[{e.code}] {e.message}"})
+                continue
+            item = item.model_copy(update={"source_url": share_url})
         # 重复检查：同 URL 且状态为活跃态（普通用户仅与自己的任务比对，避免跨用户信息泄露）
         dup_cond = [
             Task.source_url == item.source_url,
@@ -318,6 +405,26 @@ def confirm_create(body: list[ParseConfirmReq], request: Request, user: User = D
             opts = dict(t.options or {})
             if "use_system_certs" not in opts:
                 opts["use_system_certs"] = _bili.using_system_certs()
+            t.options = opts
+        # 抖音任务：解析阶段记录的档位/作品信息保留在 options；补充 aweme_id（若缺失由下载阶段重新解析）
+        if item.source_type == "douyin":
+            opts = dict(t.options or {})
+            if not opts.get("aweme_id"):
+                from ..adapters import douyin as _dy
+
+                aid = _dy._extract_aweme_id(item.source_url)
+                if aid:
+                    opts["aweme_id"] = aid
+            t.options = opts
+        # 视频号任务：options 至少保存分享链接与清晰度；视频直链有时效，下载阶段会重新解析，绝不保存/复用预览直链
+        if item.source_type == "sph":
+            opts = dict(t.options or {})
+            opts["share_url"] = item.source_url
+            opts["quality_id"] = str(opts.get("quality_id") or "h264")
+            opts.pop("video_url", None)
+            opts.pop("playable_url", None)
+            opts.pop("token", None)
+            opts.pop("eid", None)
             t.options = opts
         # BT 任务：补齐 btih 与已缓存的 torrent 路径（若解析阶段已保存）
         if item.source_type == "bt":

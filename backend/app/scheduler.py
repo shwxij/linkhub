@@ -260,6 +260,8 @@ def _run_task(task_id: str, run_id: str = "") -> None:
             # Cookie 解析：创建者个人 Cookie 优先；未配置时若超管开启「平台共享 Cookie」则回退共享（让其他用户也能直接下载）
             bili_cookie = None
             quark_cookie = None
+            douyin_cookie = None
+            wechat_cookie = None
             try:
                 from .cookie_store import resolve_cookie
 
@@ -267,8 +269,14 @@ def _run_task(task_id: str, run_id: str = "") -> None:
                     bili_cookie, _cs = resolve_cookie("bili", creator)
                 elif source_type == "quark":
                     quark_cookie, _cs = resolve_cookie("quark", creator)
+                elif source_type == "douyin":
+                    douyin_cookie, _cs = resolve_cookie("douyin", creator)
+                elif source_type == "sph":
+                    # 视频号：使用任务创建者的个人「视频号 Cookie」（腾讯元宝登录 Cookie，Fernet 加密存储）
+                    wechat_cookie, _cs = resolve_cookie("wechat", creator)
             except Exception:
-                bili_cookie = quark_cookie = None
+                bili_cookie = quark_cookie = douyin_cookie = None
+                wechat_cookie = None
 
         if source_type == "bilibili":
             from .adapters import bilibili
@@ -397,6 +405,16 @@ def _run_task(task_id: str, run_id: str = "") -> None:
             # 夸克真实下载：登录 Cookie → 转存到网盘临时目录 → 取下载直链 → 带 Cookie 流式下载 → 清理临时目录
             # 任何一步失败都如实标记 failed 并写明原因（不伪造成功）；暂停/取消通过 _is_current_run 失效立即中止。
             _run_quark_task(task_id, run_id, url, options, quark_cookie, Path(root), speed_limit)
+            return
+        elif source_type == "douyin":
+            # 抖音真实下载：SSR 解析元数据 → 无水印视频流（按清晰度档位 ratio）或图集无水印原图逐张下载到 root/douyin
+            # 任何一步失败都如实标记 failed 并写明原因（不伪造成功）；暂停/取消通过 _is_current_run 失效立即中止。
+            _run_douyin_task(task_id, run_id, url, options, douyin_cookie, Path(root), speed_limit)
+            return
+        elif source_type == "sph":
+            # 视频号真实下载：下载开始时重新解析拿最新直链 → Chrome UA + Referer 流式下载到 root/sph
+            # 任何一步失败都如实标记 failed 并写明原因（不伪造成功）；暂停/取消通过 _is_current_run 失效立即中止。
+            _run_sph_task(task_id, run_id, url, options, wechat_cookie, Path(root), speed_limit)
             return
         else:
             raise TaskError(f"未知类型 {source_type}")
@@ -713,7 +731,7 @@ def _register_files(task_id: str, source_type: str, produced: list[Path] | None 
         if not t:
             return
         root = Path(get_settings().get("download_root") or DOWNLOAD_DIR)
-        sub = {"bilibili": "bilibili", "bt": "bt", "quark": "quark"}.get(source_type, "other")
+        sub = {"bilibili": "bilibili", "bt": "bt", "quark": "quark", "douyin": "douyin", "sph": "sph"}.get(source_type, "other")
         d = root / sub
         if not d.exists():
             return
@@ -1004,6 +1022,379 @@ def _update_quark_file_progress(task_id: str, cur_name: str, done_total: float, 
         pass
 
 
+def _run_douyin_task(task_id: str, run_id: str, url: str, options: dict, cookie: str | None, root: Path, speed_limit: int) -> None:
+    """抖音任务真实执行：下载到 root/douyin，更新进度，完成后登记文件库。
+
+    - 视频：按 options["quality_id"]（ratio 档位，如 1080p）下载无水印 MP4；标题_档位.mp4
+    - 图集：逐张下载无水印原图（标题_01.jpg ...），进度按张数百分比
+    - 失败：如实转为 failed 并写明原因（含风控 blocked / 失效 expired / 网络等），不伪造成功
+    - 暂停/取消：stop_cb 返回 True 即中止，本地 .part 由适配器清理，tracked 文件由 cancel_task 清理
+    """
+    from .adapters import douyin as douyin_adapter
+
+    dl_dir = root / "douyin"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    state = {"is_note": False, "last_t": 0.0, "last_done": 0.0, "speed": 0.0}
+
+    def stop_cb() -> bool:
+        return bool(run_id) and not _is_current_run(task_id, run_id)
+
+    def track_cb(p: Path) -> None:
+        with _tasks_lock:
+            h = _running.get(task_id)
+            if h is not None:
+                h.setdefault("files", []).append(p)
+        try:
+            with SessionLocal() as db:
+                t = db.get(Task, task_id)
+                if t is not None and t.file_name != p.name:
+                    t.file_name = p.name
+                    db.commit()
+        except Exception:
+            pass
+
+    def meta_cb(meta: dict) -> None:
+        state["is_note"] = bool(meta.get("is_note"))
+        with SessionLocal() as db:
+            t = db.get(Task, task_id)
+            if t is None:
+                return
+            opts = dict(t.options or {})
+            changed = False
+            if meta.get("aweme_id") and opts.get("aweme_id") != meta.get("aweme_id"):
+                opts["aweme_id"] = meta.get("aweme_id")
+                changed = True
+            if meta.get("is_note") is not None and opts.get("is_note") != bool(meta.get("is_note")):
+                opts["is_note"] = bool(meta.get("is_note"))
+                changed = True
+            if meta.get("image_count"):
+                if opts.get("image_count") != meta.get("image_count"):
+                    opts["image_count"] = meta.get("image_count")
+                    changed = True
+            # 图集：初始化每文件进度清单（待下载）
+            if meta.get("is_note"):
+                imgs = list(meta.get("images") or [])
+                if imgs and not opts.get("_dy_files_init"):
+                    opts["_dy_files_init"] = True
+                    changed = True
+                    db.commit()
+                    _set_task_files(
+                        task_id,
+                        [{"idx": i, "name": f"图片 {i + 1}", "size": 0, "completed": 0, "selected": True, "status": "pending"} for i in range(len(imgs))],
+                        replace=True,
+                    )
+            else:
+                # 视频：若任务总大小未知，用所选档位大小预填（便于进度百分比与磁盘空间展示）
+                qs = meta.get("qualities") or []
+                wanted = str(opts.get("quality_id") or "").strip()
+                q = next((x for x in qs if str(x.get("id")) == wanted), None) if wanted else None
+                if q is None:
+                    q = next((x for x in qs if x.get("best")), qs[0] if qs else None)
+                if q and q.get("size") and not t.total_size:
+                    t.total_size = float(q.get("size"))
+                    changed = True
+                if q and opts.get("quality_id") in (None, "") and q.get("id"):
+                    opts["quality_id"] = q.get("id")
+                    opts["quality_label"] = q.get("label")
+                    changed = True
+            if changed:
+                t.options = opts
+                db.commit()
+
+    def progress_cb(done: float, total: float, speed: float, cur_name: str | None = None) -> None:
+        now = time.time()
+        if state["is_note"]:
+            # 图集：done/total 为「图片张数」，进度按百分比；无字节总量
+            if done < total and now - state["last_t"] < 0.4:
+                return
+            state["last_t"] = now
+            with SessionLocal() as db:
+                t = db.get(Task, task_id)
+                if t is None:
+                    return
+                if total and total > 0:
+                    t.progress = round(min(100.0, done * 100.0 / total), 1)
+                if cur_name:
+                    t.file_name = sanitize_filename(str(cur_name))
+                db.commit()
+            return
+        # 视频：done/total 为字节，按字节差估算速度
+        dt_s = now - state["last_t"]
+        if done < (total or 0) and dt_s < 0.4:
+            return
+        spd = float(speed or 0)
+        if spd <= 0 and dt_s > 0:
+            spd = max(0.0, (done - state["last_done"]) / dt_s)
+        state["last_t"] = now
+        state["last_done"] = done
+        state["speed"] = spd
+        with SessionLocal() as db:
+            t = db.get(Task, task_id)
+            if t is None:
+                return
+            t.downloaded_size = float(done)
+            if total and total > 0:
+                t.total_size = float(total)
+                t.progress = round(min(100.0, done * 100.0 / total), 1)
+            t.speed = spd
+            if cur_name:
+                t.file_name = sanitize_filename(str(cur_name))
+            db.commit()
+
+    produced: list[Path] = []
+    try:
+        produced = douyin_adapter.download_share(
+            url,
+            options=options,
+            dl_dir=dl_dir,
+            cookie=cookie,
+            progress_cb=progress_cb,
+            stop_cb=stop_cb,
+            speed_limit_kbps=speed_limit,
+            track_cb=track_cb,
+            meta_cb=meta_cb,
+        )
+    except douyin_adapter.DouyinAdapterError as e:
+        if e.code == "cancelled" or stop_cb():
+            return  # 暂停/取消：状态由操作接口写入，旧执行实例不再回写
+        msg = f"[{e.code}] {e.message}"
+        with SessionLocal() as db:
+            t = db.get(Task, task_id)
+            if t is not None and t.status in ("downloading", "queued"):
+                try:
+                    transition(t, "failed")
+                except TaskError:
+                    t.status = "failed"
+                t.error = msg[:2000]
+                t.speed = 0
+                db.commit()
+        _notify(task_id, "error", "抖音任务下载失败", msg[:200])
+        return
+    except Exception as e:
+        if stop_cb():
+            return
+        msg = f"抖音任务执行异常：{str(e)[:300]}"
+        with SessionLocal() as db:
+            t = db.get(Task, task_id)
+            if t is not None and t.status in ("downloading", "queued"):
+                try:
+                    transition(t, "failed")
+                except TaskError:
+                    t.status = "failed"
+                t.error = msg[:2000]
+                t.speed = 0
+                db.commit()
+        _notify(task_id, "error", "抖音任务下载失败", msg[:200])
+        return
+
+    # 成功：如果期间被暂停/取消/重试，则不再写回（旧执行实例）
+    if run_id and not _is_current_run(task_id, run_id):
+        return
+    with SessionLocal() as db:
+        t = db.get(Task, task_id)
+        if t is None:
+            return
+        if t.status in ("cancelled", "paused"):
+            return
+        try:
+            transition(t, "completed")
+        except TaskError:
+            return
+        t.progress = 100
+        t.speed = 0
+        t.finished_at = dt.datetime.now(dt.timezone.utc)
+        _register_files(task_id, "douyin", produced=list(produced))
+        prod_files = db.scalars(select(FileItem).where(FileItem.task_id == task_id)).all()
+        total_sz = sum(int(f.size or 0) for f in prod_files)
+        if total_sz:
+            t.total_size = float(total_sz)
+            t.downloaded_size = float(total_sz)
+        if len(produced) == 1:
+            t.file_name = produced[0].name
+        elif prod_files:
+            t.file_name = prod_files[0].name
+        db.commit()
+        # 标记全部文件为完成
+        with SessionLocal() as db2:
+            rows = db2.scalars(select(TaskFile).where(TaskFile.task_id == task_id).order_by(TaskFile.idx)).all()
+            if rows:
+                for tf in rows:
+                    tf.status = "completed"
+                    tf.completed = tf.size
+            else:
+                for i, pf in enumerate(prod_files or []):
+                    db2.add(TaskFile(task_id=task_id, idx=i, name=pf.name, size=float(pf.size or 0), completed=float(pf.size or 0), selected=True, status="completed"))
+            db2.commit()
+        _notify(task_id, "success", "任务完成", f"{t.title or t.file_name or task_id} 下载完成（{len(produced)} 个文件）")
+
+
+def _run_sph_task(task_id: str, run_id: str, url: str, options: dict, cookie: str | None, root: Path, speed_limit: int) -> None:
+    """视频号任务真实执行：下载开始时重新解析拿最新直链 → Chrome UA + Referer 流式下载到 root/sph。
+
+    - 直链有时效：适配器在下载开始重新解析元宝 + 视频号接口，不把首次预览直链当长期地址
+    - 清晰度：按 options["quality_id"]（h264 优先，其次 default、h265）；文件名 标题[_h264|_h265].mp4
+    - 失败：如实转为 failed 并写明原因（缺凭证 / 过期 / 接口变动 / 网络等），不伪造成功
+    - 暂停/取消：stop_cb 返回 True 即中止，本地 .part 由适配器清理，tracked 文件由 cancel_task 清理
+    """
+    from .adapters import sph as sph_adapter
+
+    dl_dir = root / "sph"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    state = {"last_t": 0.0, "last_done": 0.0}
+
+    def stop_cb() -> bool:
+        return bool(run_id) and not _is_current_run(task_id, run_id)
+
+    def track_cb(p: Path) -> None:
+        with _tasks_lock:
+            h = _running.get(task_id)
+            if h is not None:
+                h.setdefault("files", []).append(p)
+        try:
+            with SessionLocal() as db:
+                t = db.get(Task, task_id)
+                if t is not None and t.file_name != p.name:
+                    t.file_name = p.name
+                    db.commit()
+        except Exception:
+            pass
+
+    def meta_cb(meta: dict) -> None:
+        with SessionLocal() as db:
+            t = db.get(Task, task_id)
+            if t is None:
+                return
+            opts = dict(t.options or {})
+            changed = False
+            if meta.get("export_id") and opts.get("export_id") != meta.get("export_id"):
+                opts["export_id"] = meta.get("export_id")
+                changed = True
+            qs = meta.get("qualities") or []
+            wanted = str(opts.get("quality_id") or "").strip()
+            q = next((x for x in qs if str(x.get("id")) == wanted), None) if wanted else None
+            if q is None:
+                q = next((x for x in qs if x.get("best")), qs[0] if qs else None)
+            if q and q.get("size") and not t.total_size:
+                t.total_size = float(q.get("size"))
+                changed = True
+            if q and not opts.get("quality_id") and q.get("id"):
+                opts["quality_id"] = q.get("id")
+                opts["quality_label"] = q.get("label")
+                changed = True
+            if changed:
+                t.options = opts
+                db.commit()
+
+    def progress_cb(done: float, total: float, speed: float, cur_name: str | None = None) -> None:
+        now = time.time()
+        dt_s = now - state["last_t"]
+        if done < (total or 0) and dt_s < 0.35:
+            return
+        spd = float(speed or 0)
+        if spd <= 0 and dt_s > 0:
+            spd = max(0.0, (done - state["last_done"]) / dt_s)
+        state["last_t"] = now
+        state["last_done"] = done
+        with SessionLocal() as db:
+            t = db.get(Task, task_id)
+            if t is None:
+                return
+            t.downloaded_size = float(done)
+            if total and total > 0:
+                t.total_size = float(total)
+                t.progress = round(min(100.0, done * 100.0 / total), 1)
+            t.speed = spd
+            if cur_name:
+                t.file_name = sanitize_filename(str(cur_name))
+            db.commit()
+
+    produced: list[Path] = []
+    try:
+        produced = sph_adapter.download_share(
+            url,
+            options=options,
+            dl_dir=dl_dir,
+            cookie=cookie,
+            progress_cb=progress_cb,
+            stop_cb=stop_cb,
+            speed_limit_kbps=speed_limit,
+            track_cb=track_cb,
+            meta_cb=meta_cb,
+        )
+    except sph_adapter.SphAdapterError as e:
+        if e.code == "cancelled" or stop_cb():
+            return  # 暂停/取消：状态由操作接口写入，旧执行实例不再回写
+        msg = f"[{e.code}] {e.message}"
+        with SessionLocal() as db:
+            t = db.get(Task, task_id)
+            if t is not None and t.status in ("downloading", "queued"):
+                try:
+                    transition(t, "failed")
+                except TaskError:
+                    t.status = "failed"
+                t.error = msg[:2000]
+                t.speed = 0
+                db.commit()
+        _notify(task_id, "error", "视频号任务下载失败", msg[:200])
+        return
+    except Exception as e:
+        if stop_cb():
+            return
+        msg = f"视频号任务执行异常：{str(e)[:300]}"
+        with SessionLocal() as db:
+            t = db.get(Task, task_id)
+            if t is not None and t.status in ("downloading", "queued"):
+                try:
+                    transition(t, "failed")
+                except TaskError:
+                    t.status = "failed"
+                t.error = msg[:2000]
+                t.speed = 0
+                db.commit()
+        _notify(task_id, "error", "视频号任务下载失败", msg[:200])
+        return
+
+    # 成功：如果期间被暂停/取消/重试，则不再写回（旧执行实例）
+    if run_id and not _is_current_run(task_id, run_id):
+        return
+    with SessionLocal() as db:
+        t = db.get(Task, task_id)
+        if t is None:
+            return
+        if t.status in ("cancelled", "paused"):
+            return
+        try:
+            transition(t, "completed")
+        except TaskError:
+            return
+        t.progress = 100
+        t.speed = 0
+        t.finished_at = dt.datetime.now(dt.timezone.utc)
+        _register_files(task_id, "sph", produced=list(produced))
+        prod_files = db.scalars(select(FileItem).where(FileItem.task_id == task_id)).all()
+        total_sz = sum(int(f.size or 0) for f in prod_files)
+        if total_sz:
+            t.total_size = float(total_sz)
+            t.downloaded_size = float(total_sz)
+        if len(produced) == 1:
+            t.file_name = produced[0].name
+        elif prod_files:
+            t.file_name = prod_files[0].name
+        db.commit()
+        # 标记全部文件为完成
+        with SessionLocal() as db2:
+            rows = db2.scalars(select(TaskFile).where(TaskFile.task_id == task_id).order_by(TaskFile.idx)).all()
+            if rows:
+                for tf in rows:
+                    tf.status = "completed"
+                    tf.completed = tf.size
+            else:
+                for i, pf in enumerate(prod_files or []):
+                    db2.add(TaskFile(task_id=task_id, idx=i, name=pf.name, size=float(pf.size or 0), completed=float(pf.size or 0), selected=True, status="completed"))
+            db2.commit()
+        _notify(task_id, "success", "任务完成", f"{t.title or t.file_name or task_id} 下载完成（{len(produced)} 个文件）")
+
+
 def _stop_runtime_handle(task_id: str, pause_aria2: bool = False) -> list[str]:
     """立即作用于运行中的进程/aria2 任务（不必等下一次输出行）。返回清理的文件列表。"""
     from .adapters import bt as bt_adapter
@@ -1090,10 +1481,10 @@ def cancel_task(task_id: str) -> list[str]:
     _invalidate_run(task_id)
     # 立即停止运行中的进程/gid 并清理（返回清理的文件列表）
     removed = _stop_runtime_handle(task_id, pause_aria2=False)
-    if src_type_early == "quark":
-        # 夸克任务：线程可能在「转存/取直链」阶段（无进度输出），不会立刻响应失效；
-        # 这里轮询等待当前 run 结束（最多约 35 秒，覆盖一次转存轮询与直链请求的超时），
-        # 确保适配器 finally 已清理本地 .part 与网盘临时目录；超时则继续下面的兜底清理。
+    if src_type_early in ("quark", "douyin", "sph"):
+        # 夸克/抖音/视频号任务：线程可能在「转存/取直链/解析」阶段（无进度输出），不会立刻响应失效；
+        # 这里轮询等待当前 run 结束（最多约 35 秒，覆盖一次转存轮询与直链/解析请求的超时），
+        # 确保适配器 finally 已清理本地 .part 与临时状态；超时则继续下面的兜底清理。
         deadline = time.time() + 35
         while time.time() < deadline:
             with _tasks_lock:
@@ -1198,6 +1589,84 @@ def cancel_task(task_id: str) -> list[str]:
                             sub.rmdir()
             except Exception:
                 pass
+        elif source_type == "douyin":
+            # 抖音：清理本地未完成/已下载文件（精确 tracked 优先，兜底清理任务创建后产生的 .part / 文件）
+            d = (root / "douyin").resolve()
+
+            def _clean_douyin_one(p: Path) -> None:
+                try:
+                    rp = p.resolve()
+                except Exception:
+                    return
+                if rp != d and d not in rp.parents:
+                    return
+                for cand in (rp, Path(str(rp) + ".part"), Path(str(rp) + ".temp")):
+                    try:
+                        if cand.exists() and cand.is_file():
+                            cand.unlink()
+                            removed.append(str(cand))
+                    except Exception:
+                        pass
+
+            for p in tracked_files:
+                _clean_douyin_one(p if p.is_absolute() else (d / p))
+            if d.exists():
+                for p in d.rglob("*.part"):
+                    try:
+                        mtime = dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc)
+                    except Exception:
+                        continue
+                    if cutoff and mtime >= _as_utc(cutoff):
+                        _clean_douyin_one(p)
+                # tracked 为空时（如重启后句柄丢失）：清理任务创建后修改过的普通文件（保守：仅本次任务时间窗内的）
+                if not tracked_files:
+                    for p in d.rglob("*"):
+                        if p.is_file():
+                            try:
+                                mtime = dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc)
+                            except Exception:
+                                continue
+                            if cutoff and mtime >= _as_utc(cutoff):
+                                _clean_douyin_one(p)
+        elif source_type == "sph":
+            # 视频号：清理本地未完成/已下载文件（精确 tracked 优先，兜底清理任务创建后产生的 .part / 文件）
+            d = (root / "sph").resolve()
+
+            def _clean_sph_one(p: Path) -> None:
+                try:
+                    rp = p.resolve()
+                except Exception:
+                    return
+                if rp != d and d not in rp.parents:
+                    return
+                for cand in (rp, Path(str(rp) + ".part"), Path(str(rp) + ".temp")):
+                    try:
+                        if cand.exists() and cand.is_file():
+                            cand.unlink()
+                            removed.append(str(cand))
+                    except Exception:
+                        pass
+
+            for p in tracked_files:
+                _clean_sph_one(p if p.is_absolute() else (d / p))
+            if d.exists():
+                for p in d.rglob("*.part"):
+                    try:
+                        mtime = dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc)
+                    except Exception:
+                        continue
+                    if cutoff and mtime >= _as_utc(cutoff):
+                        _clean_sph_one(p)
+                # tracked 为空时（如重启后句柄丢失）：清理任务创建后修改过的普通文件（保守：仅本次任务时间窗内的）
+                if not tracked_files:
+                    for p in d.rglob("*"):
+                        if p.is_file():
+                            try:
+                                mtime = dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc)
+                            except Exception:
+                                continue
+                            if cutoff and mtime >= _as_utc(cutoff):
+                                _clean_sph_one(p)
         elif source_type == "quark":
             # 1) 清理本地未完成/已下载文件（精确 tracked 优先，兜底清理任务创建后产生的 .part）
             d = (root / "quark").resolve()
@@ -1290,43 +1759,47 @@ def recover_on_startup() -> int:
 
 
 def _self_heal_bilibili_files() -> int:
-    """启动自愈：已完成但文件库无记录的 B 站任务（历史编码问题遗留），按标题匹配下载目录实际产物补登记。"""
+    """启动自愈：已完成但文件库无记录的 B 站/抖音/视频号任务（历史编码问题或异常中断遗留），按标题匹配下载目录实际产物补登记。"""
     with SessionLocal() as db:
         root = Path(get_settings().get("download_root") or DOWNLOAD_DIR)
-        d = (root / "bilibili")
-        if not d.exists():
-            return 0
-        rows = db.scalars(select(Task).where(Task.source_type == "bilibili", Task.status == "completed")).all()
         fixed = 0
-        try:
-            files = [p.resolve() for p in d.iterdir() if p.is_file()]
-        except Exception:
-            return 0
-        for t in rows:
-            has = db.scalar(select(FileItem).where(FileItem.task_id == t.id))
-            if has is not None:
+        for stype, sub in (("bilibili", "bilibili"), ("douyin", "douyin"), ("sph", "sph")):
+            d = root / sub
+            if not d.exists():
                 continue
-            title = sanitize_filename((t.title or "").strip())
-            if not title:
+            rows = db.scalars(select(Task).where(Task.source_type == stype, Task.status == "completed")).all()
+            try:
+                files = sorted([p.resolve() for p in d.iterdir() if p.is_file()], key=lambda p: p.name)
+            except Exception:
                 continue
-            cand = None
-            for p in files:
-                if p.name.startswith(title) and p.suffix.lower() in (".mp4", ".mkv", ".webm", ".flv", ".mp3", ".m4a"):
-                    cand = p
-                    break
-            if cand is None:
-                continue
-            rel = cand.relative_to(root.resolve()).as_posix()
-            exists = db.scalar(select(FileItem).where(FileItem.rel_path == rel))
-            if exists is None:
-                db.add(FileItem(task_id=t.id, name=cand.name, size=cand.stat().st_size, rel_path=rel, source_type="bilibili", created_by=t.created_by))
-            else:
-                exists.task_id = t.id
-                exists.size = cand.stat().st_size
-            t.file_name = cand.name
-            t.total_size = cand.stat().st_size
-            t.downloaded_size = cand.stat().st_size
-            fixed += 1
+            for t in rows:
+                has = db.scalar(select(FileItem).where(FileItem.task_id == t.id))
+                if has is not None:
+                    continue
+                title = sanitize_filename((t.title or "").strip())
+                if not title:
+                    continue
+                cands = []
+                for p in files:
+                    if p.suffix.lower() not in (".mp4", ".mkv", ".webm", ".flv", ".mp3", ".m4a", ".jpg", ".jpeg", ".png", ".webp"):
+                        continue
+                    # 单文件（视频）：标题.mp4 或 标题_1080p.mp4；图集：标题_01.jpg ...；图集任务标题可能被截断
+                    if p.name.startswith(title[:80]) or (title[:30] and p.name.startswith(title[:30])):
+                        cands.append(p)
+                if not cands:
+                    continue
+                for cand in cands:
+                    rel = cand.relative_to(root.resolve()).as_posix()
+                    exists = db.scalar(select(FileItem).where(FileItem.rel_path == rel))
+                    if exists is None:
+                        db.add(FileItem(task_id=t.id, name=cand.name, size=cand.stat().st_size, rel_path=rel, source_type=stype, created_by=t.created_by))
+                    else:
+                        exists.task_id = t.id
+                        exists.size = cand.stat().st_size
+                t.file_name = cands[0].name
+                t.total_size = sum(p.stat().st_size for p in cands)
+                t.downloaded_size = t.total_size
+                fixed += 1
         if fixed:
             db.commit()
         return fixed

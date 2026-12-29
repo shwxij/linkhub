@@ -1,2 +1,2 @@
 # 适配器包
-from . import bilibili, bt, quark  # noqa: F401
+from . import bilibili, bt, douyin, quark, sph  # noqa: F401

@@ -50,6 +50,8 @@
           <select class="select" v-model="filters.source_type" @change="search(1)">
             <option value="">全部来源</option>
             <option value="bilibili">B站</option>
+            <option value="douyin">抖音</option>
+            <option value="sph">视频号</option>
             <option value="quark">夸克</option>
             <option value="bt">BT</option>
           </select>

@@ -144,6 +144,186 @@ def main():
         d4 = b.get("data", {})
         check("个人 Cookie 优先（来源=user）", d4.get("effective_bili_cookie_source") == "user", str(d4.get("effective_bili_cookie_source")))
 
+        # ---------- 四平台共享（bili/quark/douyin/wechat）+ 逐平台共享开关 ----------
+        FAKE_DOUYIN = "ttwid=shared_ttwid_demo; __ac_nonce=shared_nonce_demo"
+        FAKE_WECHAT = "sessionid=shared_wechat_demo; wxuin=1234567890"
+
+        # 先关闭总开关，模拟「管理员此前关闭了共享」
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"share_platform_cookies": False})
+        check("预处理：关闭共享总开关", st == 200 and b.get("code") == 0)
+
+        # 保存四平台共享 Cookie，同时只显式打开抖音共享（不传总开关）→ 应自动开启总开关
+        st, b, _ = api(
+            c, base, "PUT", "/api/settings", token=atok,
+            json={
+                "bili_cookie_shared": FAKE_BILI,
+                "quark_cookie_shared": FAKE_QUARK,
+                "douyin_cookie_shared": FAKE_DOUYIN,
+                "wechat_cookie_shared": FAKE_WECHAT,
+                "share_cookie_kinds": {"douyin": True},
+            },
+        )
+        check("超管保存四平台共享 Cookie + 单平台共享（不传总开关）", st == 200 and b.get("code") == 0, str(b)[:200])
+        st, b, _ = api(c, base, "GET", "/api/settings", token=atok)
+        d5 = b.get("data", {})
+        check("未传总开关时：单平台共享自动开启总开关", d5.get("share_platform_cookies") is True, str(d5.get("share_platform_cookies")))
+        check("设置接口返回四平台共享状态（has_*_cookie_shared）",
+              all(d5.get(f"has_{k}_cookie_shared") is True for k in ("bili", "quark", "douyin", "wechat")))
+        check("设置接口返回逐平台共享开关 share_cookie_kinds（四个均为 True）",
+              isinstance(d5.get("share_cookie_kinds"), dict)
+              and all(d5["share_cookie_kinds"].get(k) is True for k in ("bili", "quark", "douyin", "wechat")),
+              str(d5.get("share_cookie_kinds")))
+        check("设置接口不下发四平台共享 Cookie 明文",
+              all(x not in json.dumps(d5) for x in (FAKE_BILI, FAKE_QUARK, FAKE_DOUYIN, FAKE_WECHAT)))
+        check("视频号共享 Cookie 脱敏字段存在且非空", bool(d5.get("wechat_cookie_shared_masked")), str(d5.get("wechat_cookie_shared_masked")))
+
+        # 普通用户未配置个人 Cookie → 默认回退到管理员共享的 Cookie（夸克/抖音/视频号；B站为个人优先）
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        d6 = b.get("data", {})
+        check("普通用户未配置时默认使用管理员共享 Cookie（quark/douyin/wechat=shared）",
+              d6.get("effective_quark_cookie_source") == "shared"
+              and d6.get("effective_douyin_cookie_source") == "shared"
+              and d6.get("effective_wechat_cookie_source") == "shared",
+              str({k: d6.get(k) for k in ("effective_quark_cookie_source", "effective_douyin_cookie_source", "effective_wechat_cookie_source")}))
+        check("普通用户个人 B 站 Cookie 仍优先（user）", d6.get("effective_bili_cookie_source") == "user")
+
+        # 逐平台关闭抖音共享：仅抖音失效，其余平台不受影响；超管本人仍可用共享
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"share_cookie_kinds": {"douyin": False}})
+        check("超管单独关闭抖音共享", st == 200 and b.get("code") == 0)
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        d7 = b.get("data", {})
+        check("逐平台开关：关闭抖音后普通用户抖音来源=none", d7.get("effective_douyin_cookie_source") == "none", str(d7.get("effective_douyin_cookie_source")))
+        check("逐平台开关：关闭抖音不影响夸克/视频号共享",
+              d7.get("effective_quark_cookie_source") == "shared" and d7.get("effective_wechat_cookie_source") == "shared")
+        check("逐平台开关：share_cookie_kinds.douyin=False 其余 True",
+              d7.get("share_cookie_kinds", {}).get("douyin") is False
+              and d7.get("share_cookie_kinds", {}).get("wechat") is True
+              and d7.get("share_cookie_kinds", {}).get("quark") is True,
+              str(d7.get("share_cookie_kinds")))
+        st, b, _ = api(c, base, "GET", "/api/settings", token=atok)
+        d7a = b.get("data", {})
+        check("超管本人不受平台共享开关影响（仍可用抖音共享）", d7a.get("effective_douyin_cookie_source") == "shared", str(d7a.get("effective_douyin_cookie_source")))
+
+        # 再单独打开抖音共享 → 恢复
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"share_cookie_kinds": {"douyin": True}})
+        check("超管单独重新开启抖音共享", st == 200 and b.get("code") == 0)
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        d8 = b.get("data", {})
+        check("重新开启后普通用户抖音来源恢复 shared", d8.get("effective_douyin_cookie_source") == "shared", str(d8.get("effective_douyin_cookie_source")))
+
+        # 总开关关闭 → 四个平台对普通用户全部失效（个人 Cookie 仍生效）；各平台开关恢复跟随总开关
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"share_platform_cookies": False})
+        check("超管关闭共享总开关（四平台）", st == 200 and b.get("code") == 0)
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        d9 = b.get("data", {})
+        check("关闭总开关后普通用户四平台来源=none（B站仍为个人 user）",
+              d9.get("effective_quark_cookie_source") == "none"
+              and d9.get("effective_douyin_cookie_source") == "none"
+              and d9.get("effective_wechat_cookie_source") == "none"
+              and d9.get("effective_bili_cookie_source") == "user",
+              str({k: d9.get(k) for k in ("effective_bili_cookie_source", "effective_quark_cookie_source", "effective_douyin_cookie_source", "effective_wechat_cookie_source")}))
+        check("总开关关闭时 share_cookie_kinds 全部为 False",
+              all(d9.get("share_cookie_kinds", {}).get(k) is False for k in ("bili", "quark", "douyin", "wechat")),
+              str(d9.get("share_cookie_kinds")))
+        # 重新打开总开关 → 四平台跟随总开关恢复共享
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"share_platform_cookies": True})
+        check("超管重新开启共享总开关", st == 200 and b.get("code") == 0)
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        d10 = b.get("data", {})
+        check("重新开启总开关后四平台恢复跟随共享（quark/douyin/wechat=shared）",
+              d10.get("effective_quark_cookie_source") == "shared"
+              and d10.get("effective_douyin_cookie_source") == "shared"
+              and d10.get("effective_wechat_cookie_source") == "shared",
+              str({k: d10.get(k) for k in ("effective_quark_cookie_source", "effective_douyin_cookie_source", "effective_wechat_cookie_source")}))
+
+        # 清除单个平台共享 Cookie（视频号）→ 仅视频号失效
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"clear_cookie_shared": ["wechat"]})
+        check("超管清除视频号共享 Cookie", st == 200 and b.get("code") == 0)
+        st, b, _ = api(c, base, "GET", "/api/settings", token=atok)
+        d11 = b.get("data", {})
+        check("清除后 has_wechat_cookie_shared=False 且脱敏为空",
+              d11.get("has_wechat_cookie_shared") is False and d11.get("wechat_cookie_shared_masked") == "")
+        check("清除视频号共享不影响抖音共享", d11.get("has_douyin_cookie_shared") is True)
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        d11b = b.get("data", {})
+        check("清除后普通用户视频号来源=none，抖音仍 shared",
+              d11b.get("effective_wechat_cookie_source") == "none" and d11b.get("effective_douyin_cookie_source") == "shared",
+              str({k: d11b.get(k) for k in ("effective_wechat_cookie_source", "effective_douyin_cookie_source")}))
+
+        # 普通用户越权：写入任意共享 Cookie / 平台开关 / 清除共享 → 403
+        for payload, label in (
+            ({"wechat_cookie_shared": "x"}, "普通用户写视频号共享 Cookie"),
+            ({"douyin_cookie_shared": "x"}, "普通用户写抖音共享 Cookie"),
+            ({"share_cookie_kinds": {"wechat": True}}, "普通用户改平台共享开关"),
+            ({"clear_cookie_shared": ["wechat"]}, "普通用户清除共享 Cookie"),
+            ({"share_platform_cookies": True}, "普通用户改共享总开关"),
+        ):
+            st, b, _ = api(c, base, "PUT", "/api/settings", token=otok, json=payload)
+            check(f"{label} → 403", st == 403, f"st={st}")
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        d12 = b.get("data", {})
+        check("普通用户越权写入未生效（抖音共享仍为真、视频号共享仍清空）",
+              d12.get("has_douyin_cookie_shared") is True and d12.get("has_wechat_cookie_shared") is False)
+        check("普通用户设置响应不含四平台共享 Cookie 明文",
+              all(x not in json.dumps(d12) for x in (FAKE_BILI, FAKE_QUARK, FAKE_DOUYIN, FAKE_WECHAT)))
+
+        # 未知平台名被忽略（不报错、不产生脏配置）
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"share_cookie_kinds": {"nope": True}})
+        check("未知平台名被忽略（返回 200）", st == 200 and b.get("code") == 0, str(b)[:120])
+
+        # 全量重新保存一次（保证票据测试段共享状态干净）
+        api(c, base, "PUT", "/api/settings", token=atok, json={"bili_cookie_shared": FAKE_BILI, "quark_cookie_shared": FAKE_QUARK, "share_platform_cookies": True})
+
+        # ---------- 管理员个人 Cookie 一键复制为平台共享（镜像） ----------
+        # 先清空共享并关闭总开关，管理员保存个人 B站/视频号 Cookie（抖音/夸克不配）
+        api(c, base, "PUT", "/api/settings", token=atok, json={"clear_cookie_shared": ["bili", "quark", "douyin", "wechat"], "share_platform_cookies": False})
+        ADMIN_BILI = "SESSDATA=admin_personal_sess; bili_jct=admin_jct; DedeUserID=777"
+        ADMIN_WECHAT = "hy_user=admin_personal_wx; hy_token=ADMIN_WX_TOKEN_777"
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"bili_cookie": ADMIN_BILI, "wechat_cookie": ADMIN_WECHAT})
+        check("管理员保存个人 B站/视频号 Cookie", st == 200 and b.get("code") == 0)
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"mirror_admin_cookie_to_shared": True})
+        check("超管一键复制个人 Cookie 为平台共享（True=四平台）", st == 200 and b.get("code") == 0, str(b)[:160])
+        st, b, _ = api(c, base, "GET", "/api/settings", token=atok)
+        dm = b.get("data", {})
+        check("镜像后：已配置个人 Cookie 的平台共享已写入（bili/wechat）",
+              dm.get("has_bili_cookie_shared") is True and dm.get("has_wechat_cookie_shared") is True)
+        check("镜像后：未配置个人 Cookie 的平台共享仍为空（quark/douyin）",
+              dm.get("has_quark_cookie_shared") is False and dm.get("has_douyin_cookie_shared") is False)
+        check("镜像后：自动开启总开关且已复制平台共享中",
+              dm.get("share_platform_cookies") is True
+              and dm.get("share_cookie_kinds", {}).get("bili") is True
+              and dm.get("share_cookie_kinds", {}).get("wechat") is True
+              and dm.get("share_cookie_kinds", {}).get("quark") is False
+              and dm.get("share_cookie_kinds", {}).get("douyin") is False,
+              str(dm.get("share_cookie_kinds")))
+        check("镜像后：共享 Cookie 脱敏且不含管理员个人明文",
+              ADMIN_BILI not in json.dumps(dm) and ADMIN_WECHAT not in json.dumps(dm) and "ADMIN_WX_TOKEN_777" not in json.dumps(dm))
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        dm2 = b.get("data", {})
+        check("镜像后：普通用户未配置的平台默认使用共享（bili 为个人 user，wechat=shared）",
+              dm2.get("effective_bili_cookie_source") == "user" and dm2.get("effective_wechat_cookie_source") == "shared",
+              str({k: dm2.get(k) for k in ("effective_bili_cookie_source", "effective_wechat_cookie_source")}))
+        check("镜像后：未复制平台普通用户仍为 none（quark/douyin）",
+              dm2.get("effective_quark_cookie_source") == "none" and dm2.get("effective_douyin_cookie_source") == "none")
+        # 镜像后共享密文与管理员个人明文一致（服务端内部解密校验通过：共享来源可用）
+        # 只镜像指定平台列表，并显式对该平台关闭共享（应复制但不共享）
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"clear_cookie_shared": ["wechat"], "share_platform_cookies": False})
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=atok, json={"mirror_admin_cookie_to_shared": ["wechat"], "share_cookie_kinds": {"wechat": False}})
+        check("超管仅镜像指定平台（wechat）且显式不共享", st == 200 and b.get("code") == 0, str(b)[:160])
+        st, b, _ = api(c, base, "GET", "/api/settings", token=atok)
+        dm3 = b.get("data", {})
+        check("指定平台镜像后共享已写入但该平台不共享",
+              dm3.get("has_wechat_cookie_shared") is True and dm3.get("share_cookie_kinds", {}).get("wechat") is False,
+              str({k: dm3.get(k) for k in ("has_wechat_cookie_shared", "share_cookie_kinds")}))
+        st, b, _ = api(c, base, "GET", "/api/settings", token=otok)
+        dm3b = b.get("data", {})
+        check("显式不共享时普通用户视频号来源=none", dm3b.get("effective_wechat_cookie_source") == "none")
+        # 普通用户镜像 → 403
+        st, b, _ = api(c, base, "PUT", "/api/settings", token=otok, json={"mirror_admin_cookie_to_shared": True})
+        check("普通用户调用镜像接口 → 403", st == 403, f"st={st}")
+        # 恢复：四平台共享 Cookie 清空并重新写入 bili/quark 后开总开关（票据测试段不依赖 Cookie 状态）
+        api(c, base, "PUT", "/api/settings", token=atok, json={"clear_cookie_shared": ["wechat"], "share_platform_cookies": True})
+
         # ---------- 原生下载票据 ----------
         # 直接写一条文件库记录 + 真实文件（避免依赖外网下载）
         from sqlalchemy import create_engine

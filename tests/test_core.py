@@ -818,6 +818,109 @@ def test_r6_task_progress_and_cleanup():
     check("文件类型：未知扩展名 → other", kind_of("noext") == "other" and kind_of("a.xyz") == "other")
 
 
+def test_runtime_dirs_and_legacy_migration():
+    """云端运行时数据目录：发布包之外持久化 + 旧版 data/downloads 一次性迁移（防止重新发布覆盖线上 DB/Cookie）。"""
+    print("== 云端运行时数据目录（不随发布包被覆盖） ==")
+    import json as _json
+    import tempfile
+
+    from app import config
+
+    with tempfile.TemporaryDirectory(prefix="lh_runtime_") as td:
+        tmp = Path(td)
+        ws = tmp / "workspace"
+        (ws / "backend").mkdir(parents=True)
+        (ws / "data").mkdir(parents=True)
+        (ws / "downloads" / "bilibili").mkdir(parents=True)
+        (ws / "downloads" / "bilibili" / "a.mp4").write_bytes(b"old-video")
+        (ws / "data" / "linkhub.db").write_bytes(b"old-db")
+        (ws / "data" / ".secret_key").write_bytes(b"old-key")
+        # 1) Linux 沙箱 /workspace：data/downloads 落在发布包外的 runtime 目录
+        d1, dl1, rt1 = config.resolve_runtime_dirs(ws, env={}, is_windows=False, workspace_dir=str(ws))
+        check("云端 Linux 工作区 → DATA_DIR 指向 runtime/data", d1 == ws / "runtime" / "data" and rt1 == ws / "runtime")
+        check("云端 Linux 工作区 → DOWNLOAD_DIR 指向 runtime/downloads", dl1 == ws / "runtime" / "downloads")
+        # 2) Windows 本机：不受影响，仍为项目内 data/downloads
+        d2, dl2, rt2 = config.resolve_runtime_dirs(ws, env={}, is_windows=True, workspace_dir=str(ws))
+        check("Windows 本机 → 保持项目内 data/downloads 且无 runtime", d2 == ws / "data" and dl2 == ws / "downloads" and rt2 is None)
+        # 3) 非 /workspace 的普通目录（Linux 本机部署）：仍为项目内目录
+        other = tmp / "proj"
+        other.mkdir()
+        d3, dl3, rt3 = config.resolve_runtime_dirs(other, env={}, is_windows=False, workspace_dir=str(ws))
+        check("非 /workspace 目录 → 不使用 runtime", d3 == other / "data" and dl3 == other / "downloads" and rt3 is None)
+        # 4) 环境变量优先
+        d4, dl4, rt4 = config.resolve_runtime_dirs(ws, env={"LINKHUB_DATA_DIR": str(tmp / "d"), "LINKHUB_DOWNLOAD_DIR": str(tmp / "l")}, is_windows=False, workspace_dir=str(ws))
+        check("LINKHUB_DATA_DIR / LINKHUB_DOWNLOAD_DIR 优先", d4 == tmp / "d" and dl4 == tmp / "l" and rt4 == ws / "runtime")
+        d5, dl5, rt5 = config.resolve_runtime_dirs(ws, env={"LINKHUB_RUNTIME_DIR": str(tmp / "rt")}, is_windows=False, workspace_dir=str(ws))
+        check("LINKHUB_RUNTIME_DIR 显式指定运行时根目录", d5 == tmp / "rt" / "data" and dl5 == tmp / "rt" / "downloads" and rt5 == tmp / "rt")
+        # 5) LINKHUB_RUNTIME_DIR 在 Windows 也生效（测试/自定义部署用）
+        d6, dl6, rt6 = config.resolve_runtime_dirs(ws, env={"LINKHUB_RUNTIME_DIR": str(tmp / "rt2")}, is_windows=True, workspace_dir=str(ws))
+        check("LINKHUB_RUNTIME_DIR 在 Windows 也生效", d6 == tmp / "rt2" / "data" and dl6 == tmp / "rt2" / "downloads")
+
+    # 6) 旧数据一次性迁移：复制 DB / .secret_key / 下载产物到 runtime，并写 .migrated 标记（用子进程隔离导入 config）
+    import subprocess
+
+    with tempfile.TemporaryDirectory(prefix="lh_runtime_mig_") as td:
+        tmp = Path(td)
+        ws = tmp / "workspace"
+        (ws / "backend" / "app").mkdir(parents=True)
+        (ws / "data" / "logs").mkdir(parents=True)
+        (ws / "data" / "linkhub.db").write_bytes(b"legacy-db-bytes")
+        (ws / "data" / ".secret_key").write_bytes(b"legacy-key-bytes")
+        (ws / "data" / "logs" / "server.log").write_text("legacy-log", encoding="utf-8")
+        (ws / "downloads" / "bilibili").mkdir(parents=True)
+        (ws / "downloads" / "bilibili" / "old.mp4").write_bytes(b"old-video")
+        rt = ws / "runtime"
+        (rt / "data").mkdir(parents=True)
+        (rt / "downloads").mkdir(parents=True)
+        # 模拟已存在的 runtime 新数据（不可被旧数据覆盖）
+        (rt / "data" / "linkhub.db").write_bytes(b"runtime-db-bytes")
+        # 用最小副本运行 config.py 的等价逻辑：把项目 config.py 复制到 ws/backend/app 下执行
+        import shutil as _sh
+
+        _sh.copy2(Path(__file__).resolve().parents[1] / "backend" / "app" / "config.py", ws / "backend" / "app" / "config.py")
+        (ws / "backend" / "app" / "__init__.py").write_text("", encoding="utf-8")
+        env = dict(os.environ)
+        env["LINKHUB_RUNTIME_DIR"] = str(rt)
+        env.pop("LINKHUB_DATA_DIR", None)
+        env.pop("LINKHUB_DOWNLOAD_DIR", None)
+        # config.py 依赖 sqlalchemy / yt-dlp 查找等，用 PYTHONPATH 指向项目 backend 的 site-packages（venv 已安装）
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "backend")
+        # 由于复制到 ws 下会与项目 backend 包名冲突，改用直接导入项目 config 并人工设置 LEGACY_* 后调用迁移函数不可行（模块级只执行一次）；
+        # 因此在这里用 exec 编译执行 config.py 源码，注入伪造的 BASE_DIR 场景：
+        src = (Path(__file__).resolve().parents[1] / "backend" / "app" / "config.py").read_text(encoding="utf-8")
+        # 将 BASE_DIR 计算替换为固定指向 ws（只替换这一行）
+        src2 = src.replace('BASE_DIR = Path(__file__).resolve().parent.parent.parent  # 项目根', f'BASE_DIR = Path({str(ws)!r})  # test base')
+        ns = {"__name__": "cfg_test", "__file__": str(ws / "backend" / "app" / "config.py")}
+        code = compile(src2, str(ws / "backend" / "app" / "config.py"), "exec")
+        # exec 前清理环境变量（用 env 控制）
+        saved = {k: os.environ.get(k) for k in ("LINKHUB_RUNTIME_DIR", "LINKHUB_DATA_DIR", "LINKHUB_DOWNLOAD_DIR")}
+        try:
+            os.environ["LINKHUB_RUNTIME_DIR"] = str(rt)
+            os.environ.pop("LINKHUB_DATA_DIR", None)
+            os.environ.pop("LINKHUB_DOWNLOAD_DIR", None)
+            exec(code, ns)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        check("迁移：runtime 已有 DB 不被旧 data 覆盖", (rt / "data" / "linkhub.db").read_bytes() == b"runtime-db-bytes")
+        check("迁移：缺失的密钥/日志/下载产物被复制", (rt / "data" / ".secret_key").read_bytes() == b"legacy-key-bytes" and (rt / "data" / "logs" / "server.log").read_text(encoding="utf-8") == "legacy-log" and (rt / "downloads" / "bilibili" / "old.mp4").read_bytes() == b"old-video")
+        check("迁移：写入 .migrated 标记", (rt / ".migrated").is_file())
+        # 第二次启动：修改旧数据不应再被迁移（标记生效）
+        (ws / "data" / "linkhub.db").write_bytes(b"legacy-db-2")
+        os.environ["LINKHUB_RUNTIME_DIR"] = str(rt)
+        exec(code, {"__name__": "cfg_test2", "__file__": str(ws / "backend" / "app" / "config.py")})
+        check("迁移：二次启动不重复迁移（.migrated 生效）", (rt / "data" / "linkhub.db").read_bytes() == b"runtime-db-bytes")
+        # 清理 env
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def main():
     test_link_parser()
     test_security()
@@ -831,6 +934,7 @@ def main():
     test_ytdlp_args_safety()
     test_bili_system_certs_fallback()
     test_bili_probe_real()
+    test_runtime_dirs_and_legacy_migration()
     print(f"\n===== 结果: {PASS} 通过 / {FAIL} 失败 =====")
     if FAILURES:
         print("失败项:", *FAILURES, sep="\n  - ")

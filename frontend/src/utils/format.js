@@ -86,6 +86,10 @@ export function friendlyError(raw) {
   const m = /^\[([a-zA-Z_]+)\]\s*(.*)$/.exec(msg)
   const code = m ? m[1] : ''
   const rest = m ? m[2] : msg
+  // 视频号/元宝凭证类错误：直接展示规格要求的明确文案
+  if (code === 'auth_required' && /视频号|元宝/.test(rest)) {
+    return rest || '视频号解析凭证缺失或已失效，请在设置中更新元宝 Cookie'
+  }
   const map = {
     invalid: '链接无效或内容已失效，请确认链接完整可用后重试',
     auth_required: '需要登录凭证：请到「设置」中保存有效的 Cookie（或检查 Cookie 是否已过期）',
@@ -97,6 +101,9 @@ export function friendlyError(raw) {
     cancelled: '操作已取消',
     not_found: '目标内容不存在或已被删除',
     vip_required: '该内容需要会员权限，本系统不绕过会员限制',
+    blocked: '触发目标平台风控校验（抖音分享页返回验证页）：请稍后重试，或在「设置」中配置自己的抖音 Cookie',
+    expired: '作品不存在、已删除、私密或链接已失效（需要登录后可见的内容请配置抖音 Cookie）',
+    region: '该内容存在区域限制，当前网络出口无法访问',
   }
   let tip = map[code] || ''
   if (!tip) {
@@ -120,8 +127,8 @@ export function friendlyError(raw) {
   return rest || '操作失败，请稍后重试'
 }
 
-export const SOURCE_LABEL = { bilibili: 'B站', quark: '夸克', bt: 'BT', mixed: '混合' }
-export const SOURCE_ICON = { bilibili: '📺', quark: '☁️', bt: '🧲', mixed: '🔗' }
+export const SOURCE_LABEL = { bilibili: 'B站', quark: '夸克', bt: 'BT', douyin: '抖音', sph: '视频号', mixed: '混合' }
+export const SOURCE_ICON = { bilibili: '📺', quark: '☁️', bt: '🧲', douyin: '🎵', sph: '📹', mixed: '🔗' }
 
 export const STATUS_META = {
   pending_parse: { label: '待解析', cls: 'badge-muted' },

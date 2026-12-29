@@ -111,6 +111,8 @@ export const updateProfile = (nickname) => http.put('/api/auth/profile', { nickn
 export const getEnv = () => http.get('/api/parse/env').then((r) => r.data)
 export const extractLinks = (text) => http.post('/api/parse/extract', { text }).then((r) => r.data)
 export const parseBilibili = (url) => http.post('/api/parse/bilibili', { url }).then((r) => r.data)
+export const parseDouyin = (url) => http.post('/api/parse/douyin', { url }).then((r) => r.data)
+export const parseSph = (url) => http.post('/api/parse/sph', { url }).then((r) => r.data)
 export const parseQuark = (url) => http.post('/api/parse/quark', { url }).then((r) => r.data)
 export const parseBtMetadata = (magnet) => http.post('/api/parse/bt/metadata', { magnet }).then((r) => r.data)
 export const cancelBtMetadata = (gid) => http.post('/api/parse/bt/cancel_metadata', { gid })

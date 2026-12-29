@@ -40,10 +40,12 @@ PYTHONPATH=backend .venv/Scripts/python.exe -m app.db
 | 测试脚本 | 命令 | 结果 |
 |---|---|---|
 | 核心单测 | `.venv/Scripts/python.exe tests/test_core.py` | **154 通过 / 0 失败**（含平台二进制解析、证书回退、`--no-continue`、无 ffmpeg 退化、夸克临时目录清理用任务创建者 Cookie 等） |
+| 抖音解析与下载 | `LINKHUB_SKIP_NET=1 .venv/Scripts/python.exe tests/test_douyin.py`（不加该变量则同时跑真实外网 probe） | **117 通过 / 0 失败**（离线）；**121 通过 / 0 失败**（含 2 条真实外网 probe：视频短链 `w0lH3Az4GAc` 3 档 best 1080p、图集短链 `G8Oggg_IXMA` 4 张无水印 jpeg） |
+| 微信视频号解析与下载（全程 mock，不请求真实第三方） | `.venv/Scripts/python.exe tests/test_sph.py` | **152 通过 / 0 失败**（2026-12-29 晚更新：feed 正常返回 HTTP 201 兼容、`data.authorInfo` 作者与封面回退、图集 `unsupported`、匿名 `shortUri` 公开信息兜底 `qualities=[]`/`has_playable=False`；链接规范化/白名单、缺 Cookie 与 401/403、成功解析字段与清晰度顺序、feed/元宝异常、下载时重新解析、Chrome UA+Referer、文件名清洗与重名、取消/失败清理 `.part`、`/api/parse/sph` 与 `/api/parse/confirm`、普通用户个人 Cookie 权限、调度器完成/失败/取消清理/自愈、三用户历史/日志/导出/仪表盘互不可见、`no-store` 与 `Vary` 响应头） |
 | 共享 Cookie 与下载票据 | `.venv/Scripts/python.exe tests/test_share_and_ticket.py` | **24 通过 / 0 失败**（独立临时实例：共享 Cookie 保存/脱敏/不下发明文、新用户回退、关闭开关、越权 403、个人优先、领票 401/403/200、票据绑定文件） |
 | aria2 自举（Linux 云端逻辑） | `.venv/Scripts/python.exe tests/test_aria2_bootstrap.py` | **31 通过 / 0 失败**（离线夹具 `tests/fixtures/aria2/`：ar 归档解析、`data.tar.xz` 提取、ELF 头校验、`_install_from_deb`、`_install_extra_lib` 补齐 libssh2、架构映射、多镜像常量、diagnose/selftest 结构） |
 | API 集成 | `.venv/Scripts/python.exe tests/test_api.py` | **139 通过 / 0 失败**（新增自助注册 §9b、普通用户隔离与个人 Cookie §9、文件管理增强 §13b、后台自动清理真实计时 §13c、任务详情 ETA/队列/每文件进度 §14；含夸克真实下载端到端 3 项断言（有效 Cookie 时）） |
-| UI 冒烟（真实 Chrome） | `.venv/Scripts/python.exe tests/ui_smoke.py` | **80 通过 / 0 失败**（登录页注册页签与校验、自助注册→普通用户视图→保存 Cookie→日志隔离提示→退出、解析页剪贴板/最近链接、任务详情 ETA/队列/每文件进度/复制失败原因/重试、文件库统计/筛选/复制路径/批量删除/预览、设置页自动清理说明） |
+| UI 冒烟（真实 Chrome） | `.venv/Scripts/python.exe tests/ui_smoke.py` | **84 通过 / 0 失败**（登录页注册页签与校验、自助注册→普通用户视图→保存 Cookie→日志隔离提示→退出、解析页剪贴板/最近链接/视频号卡片识别与凭证提示、任务详情 ETA/队列/每文件进度/复制失败原因/重试、文件库统计/筛选/复制路径/批量删除/预览、设置页自动清理说明与 4 个 Cookie 教程含视频号 Cookie（腾讯元宝）区块） |
 | 空数据与交互 | `.venv/Scripts/python.exe tests/ui_empty_states.py` | **11 通过 / 0 失败** |
 | 390px 窄屏溢出 | `.venv/Scripts/python.exe tests/ui_overflow_check.py` | 8 个页面 `scrollWidth == 390`；宽表格仅 `.table-wrap` 内滚动 |
 | B站真实端到端 | `.venv/Scripts/python.exe tests/e2e_bilibili.py <URL> video\|audio` | 见 §3.1 / §3.2 |
@@ -79,13 +81,15 @@ PYTHONPATH=backend .venv/Scripts/python.exe -m app.db
 17. **后台自动清理真实计时（§13c，本轮新增）**：独立临时实例（`LINKHUB_AUTO_PURGE_GRACE_SEC=1`、`LINKHUB_AUTO_PURGE_SEC=2`）插入 45 天前过期任务 + 文件库记录 + 磁盘文件 + 48 小时旧 `.part`，**不调用任何清理接口**，30 秒内轮询确认任务、文件库记录、磁盘文件、`.part` 均被自动删除，`op_logs.action='auto_purge_expired'` 出现，`T-seed-*` 种子任务保留，`notifications.title='自动清理完成'` ≥1。
 18. **任务详情增强（§14，本轮新增）**：详情含 `eta_seconds/queue_position/queue_total/file_progress` 字段；插入 3 条 queued 任务与 1 条 downloading 任务（total 10,000,000 / done 2,000,000 / speed 1,000,000）→ `eta_seconds == 8.0`；`file_progress` 2 条且状态合法；queued 任务 `queue_position/queue_total` 为整数且 `total ≥ pos`（若被调度则接受 downloading/failed/completed）；未经下载/排队的任务对应字段为 null。
 
-### 2.3 `ui_smoke.py` 覆盖项（80 项，摘要）
+### 2.3 `ui_smoke.py` 覆盖项（84 项，摘要）
 
 - 路径与登录：未登录跳转 `/login`；`.auth-logo h1`、用户名/密码输入框、提交按钮；错误密码页面内 `.alert-danger` 提示（非原生 alert）；正确登录进入仪表盘；管理员导航 7 项齐全；主题切换浅色/深色并记住；仪表盘统计卡片/图表渲染；窄屏汉堡菜单与侧边栏展开；退出登录页面内确认框并回到登录页；无未捕获 JS 错误（排除故意错误密码触发的 401）。
 - 解析下载页：粘贴提取 3 张卡片（B站卡片含清晰度、「不支持的链接类型」提示）；「从剪贴板识别」按钮存在；解析后出现「最近解析过的链接」且 `.link-chip` ≥1。
 - 任务中心：有数据行、SSE 实时推送徽标；详情含「实时速度」「预计剩余」「队列位置」、失败/取消任务显示「重试任务」、`.alert-danger` 内「复制」按钮。
 - 文件库：显示「存储占用统计 / 按文件类型 / 按来源」；筛选 select ≥3 个；有「复制路径」按钮；勾选后出现「批量删除（1）」，点击弹出确认框（含「批量删除」「不可恢复」）后取消；预览弹窗出现 `video/img/audio` 元素。
-- 日志页：操作日志/解析记录/导出入口与 CSV 下载；设置页：下载根目录、Cookie 脱敏与教程（`details.cookie-guide` 2 个）、清理按钮与确认框（含「清理」「不可撤销」）、说明含「后台每小时自动」「同时删除」「夸克」「.part」。
+- 日志页：操作日志/解析记录/导出入口与 CSV 下载；设置页：下载根目录、Cookie 脱敏与教程（`details.cookie-guide` 4 个，含 B站/夸克/抖音/视频号）、清理按钮与确认框（含「清理」「不可撤销」）、说明含「后台每小时自动」「同时删除」「夸克」「.part」。
+- **视频号（新增）**：解析页说明含「视频号」；填入 `@share-html#...:https://weixin.qq.com/sph/smokeTest123` 生成 1 张视频号卡片且页含「视频号」，无 Cookie 时显示「视频号解析凭证缺失或已失效」或「解析成功」（本机 admin007 未配视频号 Cookie，实际为凭证提示 400），随后移除卡片；设置页含「视频号 Cookie（腾讯元宝）」「yuanbao.tencent.com」「保存视频号 Cookie」。
+- 控制台错误断言说明：过滤条件排除故意错误密码触发的 401、新增无 Cookie 视频号样例触发的预期业务 400（`Bad Request`）与外部 analytics 偶发 `ERR_CONNECTION_RESET`；属测试过滤调整，非应用错误消失。
 - **自助注册与普通用户视图**：登录页 `.auth-mode-tab` 2 个；切注册模式后前端用户名校验提示（`.auth-card` 内）；`ui_<hex>` 注册成功进入仪表盘；普通用户导航含「日志」「设置」不含「用户管理」；访问 `/users` 被重定向 `/dashboard`；设置页提示「普通用户仅可配置个人 Cookie」且下载根目录 input 为 disabled；真实保存 B站 Cookie 出现 toast「Cookie 已加密保存」并显示「已配置」；日志页显示「仅显示本人的日志」；解析页可访问；退出。
 
 截图与结果 JSON 位于 `data/logs/ui/`：
@@ -248,6 +252,8 @@ PYTHONPATH=backend .venv/Scripts/python.exe -m app.db
 | 局域网多机访问 | **待验证** | 默认仅监听 127.0.0.1；如需局域网访问需改 `--host 0.0.0.0`，未做多客户端并发验证。 |
 | 数据库高并发写入 | **待验证** | SQLite 默认单机场景，未做压力测试。 |
 | 长时下载稳定性（小时级） | **待验证** | 端到端验证任务时长均在分钟级（B站视频约 26s，BT 约数分钟）。 |
+| 微信视频号真实解析与下载 | **待验证（需用户真实 Cookie 与分享链接；已定位并修复线上真实失败，尚未重新发布）** | 适配器、路由、调度器、前端与测试均已完成（`tests/test_sph.py` **152/0**，2026-12-29 晚更新，全程 mock）；**2026-12-29 本机匿名实测确认官方 `get_feed_info` 正常返回 HTTP 201、作者在 `data.authorInfo.nickname`，旧代码 `!= 200` 误判为 `api_changed` 导致线上真实解析失败，已修复**（详见 §8.15）。**真实腾讯元宝 Cookie 授权模式下是否返回 `objectDesc.media` 清晰度直链、确认建任务、下载时重新解析取最新直链、落盘 `downloads/sph/`、文件库登记与通知均尚未用真实 Cookie 实测（待验证）**；匿名兜底仅返回公开基础信息（`qualities=[]`、`has_playable=False`），不伪造可下载。第三方接口字段/风控/频控与 Cookie 有效期以实测为准，异常时返回可读错误（`[api_changed]`/`[auth_required]` 等）而不伪造成功。**修复尚未重新发布到线上。** |
+| 解析历史隔离加固（`NoStoreApiMiddleware`）线上效果 | **本地已验证 / 线上待重新发布验证** | 本机响应已带 `Cache-Control: no-store...`、`Pragma`、`Expires`、`Vary: X-Auth-Token, Authorization, Cookie`；接口层与本地/线上实测均未复现跨用户泄露，推断为 CDN 边缘按 URL 缓存用户态 GET JSON。**本轮未重新发布**，需发布后核对线上响应头与 `eo-cache-status`，并用两个普通用户复核「最近解析过的链接」互不可见。 |
 
 ---
 
@@ -470,3 +476,171 @@ PYTHONPATH=backend .venv/Scripts/python.exe -m app.db
   - **BT 端到端**：`POST /api/parse/bt/metadata` 返回 `metadata_pending` 与 gid，说明 aria2c 已在云端被拉起并通过 RPC 响应；测试元数据已取消，无残留。
   - 线上发布过程中遇到一次 `SITES_SANDBOX_UNAVAILABLE`（retryable=true），按提示重试一次成功。
 - 遗留说明：云端 bt 的真实下载速度取决于沙箱网络与做种情况（本次仅验证元数据/RPC 可用性，未做完整 BT 下载耗时验证）；云端数据每次重新发布会被本地 `data/` 覆盖（本地 `data/linkhub.db` 无 `data/bin/aria2` 目录，云端已自举的缓存在重新发布后需重新自举，自检证明可从零完成，约需数秒网络下载）。
+
+### 8.13 抖音解析与下载（2026-12-29 晚）
+
+**背景**：需求「把解析下载抖音视频的功能也加上」。先验证 yt-dlp 2026.12.12 的 `DouyinIE`：仅支持 `www.douyin.com/video/<id>`，实际走 `aweme/detail` 未登录返回 403 `Blocked by ArgusSecurityPlugin Uifid Not Found`（`Fresh cookies ... needed`）；`iesdouyin.com/share/video/<id>/` 报 `Unsupported URL`；`www.douyin.com/video/<id>` 为 JS 壳。其它接口实测不可用：`iesdouyin iteminfo` → `11110 encrypt_data_miss`、`www.douyin.com/aweme/v1/web/aweme/detail/` → 403 Argus、`aweme.snssdk.com/aweme/v1/aweme/detail/` → 200 空。**结论：不能封装 yt-dlp，改为自研适配器。**
+
+**实现**（`backend/app/adapters/douyin.py` 新建；`adapters/__init__.py` 注册；`routers/parse.py` 新增 `POST /api/parse/douyin` 与 `/confirm` 抖音分支；`scheduler.py` 新增 `_run_douyin_task`、取消清理、自愈泛化；`cookie_store.py` `SHARED_KEYS` 加 `douyin:shared`；`settings.py`/`schemas.py` 抖音个人+共享 Cookie；`link_parser.py` `classify_link` 加 http/https 协议校验；`export.py` 标签；前端 6 个文件与 `web/` 构建同步）：
+
+1. **分享页 SSR 解析**：`v.douyin.com/<code>` 302 → `https://www.iesdouyin.com/share/{video|note}/<aweme_id>/`；解析 HTML 内嵌 `window._ROUTER_DATA`（`loaderData["video_(id)/page" | "note_(id)/page"]["videoInfoRes"]["item_list"][0]`），用 `json.JSONDecoder().raw_decode` 稳健读取（可容忍字符串内 `</script>`）。视频与图集分享页都可能落在 `/share/note/<id>/`，`is_note` 按 `images` 与 `aweme_type` 判定。
+2. **风控挑战页**：高频请求后 iesdouyin 返回约 2.5KB 无 `_ROUTER_DATA` 的 argus 验证页。适配器检测到挑战页后先 `GET https://www.douyin.com/` 暖身（会话自动保存 `__ac_nonce`/`ttwid`），再对 `video`/`note` 两种分享路径各重试一次；仍失败抛 `[blocked]`（提示稍后重试或配置抖音 Cookie）。
+3. **无水印视频**：`https://aweme.snssdk.com/aweme/v1/play/?line=0&logo_name=aweme_diversion_search&video_id=<uri>&ratio=<540p|720p|1080p|1440p>`（`play` 无水印，`playwm` 带水印不使用），302 到 `*.douyinvod.com`。4 个档位用 `ThreadPoolExecutor` 并行 `Range: bytes=0-0` 读 `Content-Range` 得大小，按大小去重（实测 1440p 与 1080p 同一文件），最大档位标 `best`，档位名 `540p→标清 540P`、`720p→高清 720P`、`1080p→超清 1080P`、`1440p→2K 1440P`；全部失败退化为默认 720p 单档。已用 ffmpeg 抽帧人工确认 `play` 流无 watermark（`download_url`/`playwm` 带水印）。
+4. **图集无水印原图**：`images[].url_list` 中 `.jpeg`/`.jpg` 为无水印原图；`download_url_list` 带 `dy-water-v2` 水印（webp），不使用。逐张写入 `<标题>_01.jpg`…。
+5. **下载与进度**：`_stream_to_file` 写 `.part`（0.3s 节流进度、限速、`stop_cb` 取消、HTTP 403/401/404→`expired`、其它非 200/206→`network`、成功后原子替换、异常删 `.part`）。调度器 `meta_cb` 预填任务信息与 `TaskFile`（图集「图片 N」），`progress_cb` 视频按字节、图集按张数计进度，完成后 `_register_files("douyin")` 登记文件并汇总 `total_size/downloaded_size/file_name`。
+6. **性能/健壮性修复**：并行探测替代串行（本机 3 条链接 probe：`w0lH3Az4GAc` 1.42s、`9DTNiKZ_N4Q` 4.08s、`G8Oggg_IXMA` 0.53s；此前串行最慢 6.9s）；修复 `download()` 中 `httpx.Timeout(20.0, follow_redirects=True)` 的 `TypeError`（应为 `httpx.Client(timeout=httpx.Timeout(20.0), follow_redirects=True)`）。
+
+**自动化测试（`tests/test_douyin.py` 新建）**：
+- 离线：`LINKHUB_SKIP_NET=1 .venv/Scripts/python.exe tests/test_douyin.py` → **117 通过 / 0 失败**。覆盖：链接分类（抖音各域名、混排提取、伪造域名与 `ftp://` 拒绝、`check_url`）、解析辅助（`_extract_aweme_id`/`_extract_router_data`/`</script>` 干扰/挑战页判定/图集 jpeg 优先/封面/作者/时长/档位去重与标签/`_unique_name` 路径穿越防护）、mock 网络 probe+download（视频 1080p 命名与进度、best 回退、取消无残留、图集 `_01/_02`、挑战页暖身重试分享页请求 ≤4 次、始终挑战→`blocked`、空 item_list→`expired`、JS 壳→`api_changed`、短链无 ID→`invalid`）、本地 HTTPServer 流式下载（200 原子替换、403/404→`expired`、500→`network`、取消、进度含总量）、Cookie 存储与设置（无个人回退共享、开关关闭不可用、超管可用、个人优先、他人个人不影响、脱敏、清除、`douyin:shared`、`resolve_cookie_for_user_id`）、调度器任务（本地 server 视频/图集完成、文件名/大小/`FileItem`/`TaskFile`、`blocked`→`failed`+通知、取消清理 tracked 与 `.part` 不误删其他文件、启动自愈补登记）、`/api/parse/douyin` 与设置接口（TestClient + 临时库 + monkeypatch 适配器）。
+- 真实外网冒烟（不加 `LINKHUB_SKIP_NET`）：**121 通过 / 0 失败**，实测 `https://v.douyin.com/w0lH3Az4GAc/`（视频：540p 3,562,273 / 720p 4,155,893 / 1080p 5,308,152，best 1080p）、`https://v.douyin.com/G8Oggg_IXMA/`（图集 4 张，全部 jpeg/jpg）。
+- 回归：`test_core.py` **154/0**、`test_share_and_ticket.py` **24/0**、`test_aria2_bootstrap.py` **31/0**、`ui_smoke.py` **80/0**（教程数量断言由 2 更新为 3，新增抖音教程；期间一次控制台 `ERR_CONNECTION_RESET` 属外部 analytics 脚本抖动，重跑通过）。
+
+**本机端到端实测（2026-12-29 晚，`http://127.0.0.1:8000`，新代码实例 PID 12396）**：
+- 视频短链：`POST /api/parse/douyin` 200（1.23s，`has_cookie=false, cookie_source=none`，标题「容颜会老去，优雅永不过时。#民俗活动 … 寻美武都」，档位 540p/720p/1080p，best=1080p）→ `POST /api/parse/confirm` 创建 `T-d237d08a0940` → 任务 **completed**，progress 100，`total_size=downloaded_size=5,308,152`，`file_name=…_1080p.mp4`，`file_progress` completed；`FileItem` 7 登记且 `exists=true`（`douyin/…_1080p.mp4`）；票据下载 200（5,308,152 B，`video/mp4`）；`ffprobe` 识别 `mov,mp4,m4a,3gp,3g2,mj2` 时长 12.83s。
+- 图集短链：`POST /api/parse/douyin` 200（`is_note=true`，`image_count=4`，标题「如何获取你的前100个用户？#人工智能#ai工具#我在抖音聊科技#ai产品」）→ 任务 `T-5e2c2d83857b` **completed**，progress 100，`total_size=502,067`；4 个文件 `_01.jpg`~`_04.jpg`（118,655 / 139,759 / 120,076 / 123,577 B）全部登记 `exists=true`；`/api/files/8/preview` 200 `image/jpeg`。
+- Cookie：admin007 保存个人抖音 Cookie → 脱敏 `ttwid=...=abc (共34字符)`、`effective=user`；超管保存共享抖音 Cookie（`has_douyin_cookie_shared=true`，脱敏）后 demo 用户 `effective=shared` 且响应无明文；demo 改共享 403；demo 保存个人后 `effective=user`；清除后 `has=false`。
+- demo 用户解析视频短链 200（无 Cookie 亦可解析）；`/api/parse/extract` 识别 `v.douyin.com` 与 `www.douyin.com/video/<id>` 均为 `douyin/supported`。
+- 测试完成后以测试前备份恢复 `data/linkhub.db` 与 `downloads/`：本地恢复为 **3 用户 / 9 任务 / 4 文件**，`bili:shared`/`quark:shared` 保留、`share_platform_cookies={"enabled":true}`。
+
+**云端验证**（重新发布后进行，见下方「线上实测」）：
+- **发布**：`workbuddy_sites_deploy`（第四轮，`startCmd = python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-3000} --app-dir backend`，`userAskedToPublish=true`）。首次调用返回 `SITES_SANDBOX_UNAVAILABLE`（retryable，DNS 错误），按指引重试一次成功，`verified=true`、`deployedAs=http-service`；分享链接不变 `https://linkhub-download.app.workbuddy.host/?sharecode=6FSIXRNIAA`（应用 `wbapp_uXHcBkxXhlOyjj4143NBdc`）。
+- **线上实测（2026-12-29 晚，Linux 云沙箱）**：
+  - 首页 200，bundle `index-DKD7ItU2.js`；`/api/parse/env` = `{"ytdlp":true,"aria2":true,"ffmpeg":true}`（aria2 自举再次成功）。
+  - 既有数据完好：3 用户（`admin007`/`demo`/`abc12345`）、9 任务、4 文件（id 3–6 均 `exists=true`，`GET /api/files/6/download` 200 24,126,032 B）；`share_platform_cookies=true`、`bili:shared`/`quark:shared` 保留、`has_douyin_cookie_shared=false`。
+  - **抖音解析**：`POST /api/parse/douyin` 视频短链 200（2.2s，档位 540p 3,562,273 / 720p 4,155,893 / 1080p 5,308,152 best=1080p，`has_cookie=false cookie_source=none`）；图集短链 200（1.03s，`is_note=true`，`image_count=4`）。**云端可直接访问 `v.douyin.com`、`iesdouyin.com`、`aweme.snssdk.com` 与 `*.douyinvod.com`，本次未触发风控挑战页。**
+  - **抖音视频下载**：`/api/parse/confirm` 创建任务 `T-57cab82f6a8c`（1080P）→ **completed**，progress 100，`total_size=downloaded_size=5,308,152`，产物 `downloads/douyin/…_1080p.mp4`，`FileItem` 7 `exists=true`；票据下载 200 `video/mp4` 5,308,152 B（`ftypisom` 头）。
+  - **抖音图集下载**：任务 `T-f34be9a7fca4` → **completed**，progress 100，`total_size=502,067`，4 个文件 `_01.jpg`~`_04.jpg`（118,655 / 139,759 / 120,076 / 123,577 B），`FileItem` 8–11 全部 `exists=true`；票据下载 jpg 200 `image/jpeg`（`ffd8ffe0` 头）、`/api/files/8/preview` 200。
+  - **其他**：demo 用户（无 Cookie）解析视频短链 200（`has_cookie=false, cookie_source=none`），`/api/parse/extract` 识别两种抖音链接，`/api/logs/ops?action=probe_douyin` 有记录（操作日志 append-only，线上解析记录/日志条数因本次验证增加属正常）。
+  - **清理**：验证用 2 个任务（`DELETE /api/tasks/{id}`）与 5 个文件（`POST /api/files/batch-delete` → `deleted=5`）已删除；复核线上仍为 **3 用户 / 9 任务 / 4 文件**、`/api/dashboard` 200、`/api/settings` 200、`/api/parse/history` 200。
+- **待验证/未覆盖项（如实说明）**：① 云端抖音 Cookie 保存后走 `user`/`shared` 生效路径仅在本机与离线测试验证（线上未写入测试 Cookie，避免污染交付数据）；② 云沙箱低频访问下未触发 `[blocked]` 风控挑战页，触发时的暖身重试仅在离线 mock 中验证；③ 线上未做抖音长视频/大批量图集的耗时与取消清理实测（本机与离线测试覆盖）；④ 抖音分享页结构若变更会返回 `[api_changed]`，需后续适配。
+
+### 8.14 微信视频号解析与下载 + 解析历史隔离加固（2026-12-29，本地完成，**未重新发布**）
+
+**背景**：用户需求「为 LinkHub 增加微信视频号分享链接解析与下载的最小闭环」——仅处理分享→复制链接得到的公开分享链接（`@share-html#%E8%A7%86%E9%A2%91%E5%8F%B7%E8%A7%86%E9%A2%91:https://weixin.qq.com/sph/xxxx`，前后可带分享文案），不做主页批量/合集/直播/私密视频，必须纯 HTTP 适配器（不依赖本机微信客户端、系统代理、根证书或外部可执行程序）。同时用户报告「最近解析过的链接，没有做到普通用户之间的用户隔离」「管理员的记录普通用户却可见」。
+**状态如实标注**：本轮改动全部在本地完成并通过本地测试，**已重新发布到线上（第五轮，2026-12-29 晚，`verified=true`）**；测试全程 mock，**真实第三方接口未请求**；真实元宝 Cookie 与真实分享链接的端到端解析/下载**待用户验证**。
+
+**实现**：
+1. **适配器** `backend/app/adapters/sph.py`（新建，703 行）：`normalize_share_link`（正则提取候选、去掉尾部中英文标点、仅接受 `https://weixin.qq.com/sph/<id>`（id 字符集 `[A-Za-z0-9_\-%.~]+`），去 query/fragment，非白名单域名/非 https/非 `/sph/` 分别给出 `unsupported`/`invalid`；混排多个链接时跳过无关域名取第一个合法视频号链接）；`probe`：① `POST https://yuanbao.tencent.com/api/weixin/get_parse_result` JSON `{"type":"video_channel_url","url":...,"scene":1}` + 元宝 Cookie/浏览器头 → `data.wx_export_id`、`data.playable_url` 查询参数 `token`/`eid`；② `POST https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info?_rid=<unix秒hex-8位随机hex>&_pageUrl=...` JSON `{"baseReq":{"generalToken":token},"exportId":exportId}`、Referer 为带 `token/eid` 的预览页 → `data.feedInfo`；③ 取标题/描述/封面/作者/时长；清晰度按 `h264VideoInfo.videoUrl`（`h264`，默认优先）→ `videoUrl`（`default`）→ `h265VideoInfo.videoUrl`（`h265`）顺序选取并去重，不做 ISAAC 解密，直链仅校验 http(s) 且拒绝内网/回环/`.local`/`.internal`；返回前端的数据（`probe`/`_public_meta`）**不含直链**；④ `download_share` **开始下载时重新 `_probe_full` 取最新直链**，Chrome UA + `Referer: https://channels.weixin.qq.com/` 流式下载，先写 `.part` 再 `os.replace`，支持进度/限速/取消/失败清理/重名 ` (i)`；文件名 `标题[_h264|_h265].mp4`（`default` 无后缀），`sanitize_filename(max_len=150)`；错误 `SphAdapterError(code, message)`：`auth_required`（缺 Cookie 或 401/403 或响应体登录失效语义，统一文案「视频号解析凭证缺失或已失效，请在设置中更新元宝 Cookie」）、`invalid`、`unsupported`、`api_changed`（非 200/非 JSON/缺字段/code 非 0/直链非法）、`network`、`expired`（流 404）、`cancelled`；所有请求 `httpx` 超时；Cookie 不写日志、不回显明文。
+2. **路由** `routers/parse.py`：新增 `POST /api/parse/sph`（接收 `url` 或 `text`；空→400「缺少 url」；`resolve_cookie("wechat", user)` 取个人 Cookie；非法链接在调用适配器前即返回 400；成功后写 `ParseRecord(source_type="sph", created_by=user.id)` 与 `action="probe_sph"` 操作日志，失败亦写 failure 日志并 400 `[code] message`）；`/api/parse/confirm` 增加 `sph` 分支：先规范化分享链接（非法 `skipped`），`options` 保存 `share_url`、`quality_id`（默认 `h264`）等并剔除 `video_url/playable_url/token/eid`；同用户重复任务检查、超管全局比对；`/api/parse/history` 对所有用户只返回本人 `created_by` 记录。
+3. **设置与 Cookie**：`schemas.SettingsUpdateReq.wechat_cookie`；`settings.py` GET 返回 `has_wechat_cookie / wechat_cookie_masked / effective_wechat_cookie_source`，PUT 保存 `cookies["wechat:<uid>"] = encrypt_secret(...)`（changes 记「视频号 Cookie 已加密保存（脱敏）」，日志不含明文），`DELETE /api/settings/cookie/wechat` 支持；普通登录用户可保存/清除自己的视频号 Cookie，全局设置与共享仍仅管理员 403；`cookie_store.SHARED_KEYS` 不含 wechat（规格仅要求个人 Cookie）。
+4. **调度器** `scheduler.py`：`_run_task` 对 `sph` 解析 `wechat_cookie` 并调用 `_run_sph_task`（`downloads/sph/`，`stop_cb/track_cb/meta_cb/progress_cb`；`SphAdapterError` 非取消 → `failed` + `error="[code] message"` + 失败通知；成功 → `completed`、progress 100、`_register_files("sph")`、汇总 `FileItem/TaskFile`、完成通知）；`cancel_task` 清理 `downloads/sph/` 内 tracked 产物与 `.part/.temp`（cutoff 后兜底，不误删其他文件）；`_self_heal_bilibili_files` 纳入 `sph`。
+5. **链接分类与导出**：`link_parser.py` 识别 `https://weixin.qq.com/sph/<id>` 为 `sph/supported`，其它微信链接提示「仅支持微信视频号公开分享链接（https://weixin.qq.com/sph/...）」；`config.ALLOWED_SPH_DOMAINS = {"weixin.qq.com"}`；`export.py` 类型标签「视频号」；`adapters/__init__.py` 注册。
+6. **前端**：`api/index.js` `parseSph`；`utils/format.js` `SOURCE_LABEL.sph='视频号'`、`SOURCE_ICON.sph='📹'`、`friendlyError` 对含「视频号|元宝」的 `auth_required` 直接展示规格文案；`ParseView.vue` 视频号卡片（封面/标题/描述/作者/时长/清晰度 chips 与大小/默认优先 badge/凭证提示/重试/说明「直链有时效，开始时重新解析」）、识别与提交、最近链接徽章、用户切换即清空历史与卡片重拉；`SettingsView.vue` 「视频号 Cookie（腾讯元宝）」配置区块、获取说明、保存与清除；`TasksView/FilesView/LogsView` 增加「视频号」筛选/标签；`npm run build` 后清空重建 `web/`（`web/assets` 23 个文件，无旧 hash 残留）。
+7. **解析历史隔离加固**：新建 `backend/app/middleware.py` `NoStoreApiMiddleware(BaseHTTPMiddleware)`，对 `path.startswith("/api/")` 的响应加 `Cache-Control: no-store, no-cache, must-revalidate, private, max-age=0`、`Pragma: no-cache`、`Expires: 0`，并将 `X-Auth-Token, Authorization, Cookie` 追加到 `Vary`；`main.py` 在 `CORSMiddleware` 前挂载。
+
+**自动化测试**：
+- **新建 `tests/test_sph.py` → 135 通过 / 0 失败**（全程 mock：monkeypatch `sph._new_client` 为假客户端；路由/调度测试用 `TestClient` + 临时 SQLite 并同时 patch `sch.SessionLocal`、`app.deps.SessionLocal`、`app.services.SessionLocal`、`app.routers.settings.SessionLocal`、`cookie_store._session`，`finally` 恢复）。覆盖：链接规范化/白名单/仿冒域名/路径穿越/混排多链接/`extract_sph_url`/`classify_link`/`extract_links`；缺 Cookie 与 401/403（元宝、feed、视频流，失败无 `.part`）；成功解析字段与清晰度顺序（不含直链）、元宝与 feed 的 URL/JSON/头/`_rid`/Referer/无 Cookie、无 h264 回退、仅 h265、毫秒换算、feed 非 JSON/缺 data/缺 feedInfo/errCode 非 0/500、缺 `wx_export_id`/`playable_url`/500、直链 `localhost/.local/file` 拒绝；下载重新解析（预览 1 次 + 下载 1 次，实际使用新直链而非旧直链）、文件名 `重新解析测试_标题_h264.mp4`、进度 100% 无 `.part`、Chrome UA + `Referer: https://channels.weixin.qq.com/`、无 Cookie、`default` 无后缀、重名 ` (1)`、`stop_cb`→`cancelled`、`iter_bytes` 中途 `TransportError`→`network` 并清理 `.part`、流 404→`expired`；`/api/parse/sph`（缺 Cookie 400 含规格文案与 `[auth_required]`、成功解密 Cookie 传适配器、`api_changed` 400、缺 url 400、非法域名 400 且适配器未被调用、`ParseRecord` 归属）；`/api/parse/confirm`（分享文案+标点规范化、非法 `skipped`、`options` 含 `share_url/quality_id` 且剔除直链/token/eid、同用户重复 `skipped`、他用户可建同链接任务）；`_run_task` 完成（completed/progress 100、文件名/大小、`FileItem` 归属、`TaskFile`、完成通知、Cookie 为解密值）与失败（真实 `download_share` 缺 Cookie→failed 含 `[auth_required]` 与规格文案、无产物）；取消清理 tracked 与 `.part` 不误删 `other_keep.mp4`；自愈补登记；三账号隔离（`/api/parse/history` no-store/Vary、管理员只看到本人、u1 看不到管理员与 u2、u1 能看到自己、`/api/logs/parses`、`/api/export/parses`、`/api/dashboard` 不含他人）；普通用户保存/清除个人 Cookie（200/脱敏/加密落盘 `gAAAA`/日志无明文/他人不可见/全局与共享 403/未知类型 400/清除不影响他人）。
+- **回归**：`test_core.py` **154/0**、`LINKHUB_SKIP_NET=1 test_douyin.py` **117/0**、`test_share_and_ticket.py` **24/0**、`test_aria2_bootstrap.py` **31/0**。
+- **UI**：`ui_smoke.py` **84/0**（新增视频号卡片识别/凭证提示、设置页视频号 Cookie 区块与 4 个 Cookie 教程；控制台错误断言两次失败后放宽过滤，排除故意错误密码 401、新增无 Cookie 样例触发的预期业务 400 与外部 analytics 偶发 `ERR_CONNECTION_RESET`——属测试过滤调整，非应用错误消失）；`ui_empty_states.py` **11/0**；`ui_overflow_check.py` 8 页 `scrollWidth == 390`，宽表格仅 `.table-wrap` 内滚动。`test_api.py`(139) 依赖真实外网与本机服务，本轮未重跑。
+
+**本机验证（`http://127.0.0.1:8000`，新代码实例）**：`POST /api/parse/sph` 非法链接 → `400 [invalid] 仅支持微信视频号公开分享链接（https://weixin.qq.com/sph/...）`（无 Cookie 时亦先校验链接）；合法链接无 Cookie → `400 [auth_required] 视频号解析凭证缺失或已失效，请在设置中更新元宝 Cookie`；`POST /api/parse/extract` 识别 `sph/supported`；`GET /api/settings` 含 wechat 字段且 `has_wechat_cookie=false`；`/api/parse/history`(401/200)、`/api/settings`、`/api/dashboard` 响应带 `Cache-Control: no-store, no-cache, must-revalidate, private, max-age=0`、`Pragma: no-cache`、`Expires: 0`、`Vary: X-Auth-Token, Authorization, Cookie, Origin, Accept-Encoding`。
+
+**「最近解析过的链接」隔离问题调查**：
+- 代码与实测：`GET /api/parse/history` 对所有角色只返回 `ParseRecord.created_by == user.id`；`/api/logs/parses`、`/api/dashboard.recent_parses`、`/api/export/parses` 普通用户按归属过滤、超管看全部。接口层与浏览器实测**均未复现跨用户泄露**（管理员看不到他人历史，普通用户互不可见）。
+- 推断根因：线上 `/api/*` 响应缺少 `Cache-Control`（线上响应头实测无该字段，当前经 CDN 边缘节点，`eo-cache-status: MISS`、`age: 0`、`vary: Origin, Accept-Encoding` 不含鉴权头），边缘可能按 URL 复用带用户态的 GET JSON。**未在线上直接抓到命中缓存的证据，属推断而非确证。**
+- 已加固（本地生效）：`NoStoreApiMiddleware` 禁缓存 + `Vary` 含鉴权头；前端按登录用户切换重置解析历史/最近链接/卡片；测试断言。**线上仍为旧版本（本轮未重新发布）**，需发布后核对线上 `Cache-Control`/`eo-cache-status` 并用两个普通用户复核。
+- 线上排查残留：临时用户 `iso_a3fe75`（id=4）已 `DELETE /api/users/4` → 200，系统为逻辑删除（`deleted_4_iso_a3fe75`、`is_active=false`，用户表保留该行）；其 1 条 `ParseRecord`（`P-3f8ed2134793`，`mixed`，`https://example.com/iso-ba77c5ff25`）无删除 API，等保留天数自动清理；线上现有用户 `admin007`/`demo`/`abc12345` 及任务/文件未受影响。
+
+**待验证/未覆盖项（如实说明）**：① 真实腾讯元宝 Cookie + 真实视频号分享链接的成功解析（标题/描述/封面/作者/时长/清晰度档位顺序）与端到端下载（重新解析取最新直链、Chrome UA+Referer、落盘 `downloads/sph/`、文件库登记、通知）**未实测**；② `h265`/`default` 档位真实下载与 Cookie 过期提示的真实场景未验证（仅 mock）；③ 第三方接口字段变更/频控/IP 限制与真实分享文案格式兼容性以实测为准；④ 线上 `Cache-Control: no-store` 加固与隔离效果需重新发布后确认。
+
+**第五轮发布与线上验证（2026-12-29 晚，`workbuddy_sites_deploy`，`userAskedToPublish=true`）**：
+- **发布**：首次调用成功，`verified=true`、`deployedAs=http-service`、`sandboxId=a5fd3sodvcn35qxkwvox22dne6nb3shhlyrzncqa`；分享链接不变 `https://linkhub-download.app.workbuddy.host/?sharecode=6FSIXRNIAA`（应用 `wbapp_uXHcBkxXhlOyjj4143NBdc`）。
+- **线上响应头（隔离加固生效）**：`/api/parse/env`、`/api/parse/history`、`/api/settings`、`/api/dashboard`、`/api/tasks`、`/api/files`（admin007 与 demo）均返回 `Cache-Control: private, must-revalidate, no-cache, no-store, max-age=0`、`Pragma: no-cache`、`Expires: 0`、`Vary: X-Auth-Token, Authorization, Cookie, Accept-Encoding`（部分响应 `Vary` 中 `Accept-Encoding` 重复，属网关追加，不影响语义）、`eo-cache-status: MISS`、`age: 0`。首页 200，bundle `assets/index-ttQ9NgHl.js`（与本地 `web/` 构建一致）、CSS `assets/index-CR39I3r3.css`。
+- **线上接口实测**：`/api/parse/env` = `{ytdlp:true, aria2:true, ffmpeg:true}`；`/api/settings` 含 `has_wechat_cookie=false`、`wechat_cookie_masked=""`、`effective_wechat_cookie_source="none"`、`has_bili_cookie=true`、`has_quark_cookie=true`、`has_douyin_cookie=false`；`POST /api/parse/extract` 将 `@share-html#...:https://weixin.qq.com/sph/abc123XYZ，快看` 识别为 1 条 `sph/supported`；`POST /api/parse/sph` 非法域名 → `400 [invalid] 仅支持视频号分享链接（weixin.qq.com/sph/...），不支持域名：example.com`；合法链接（admin007、demo 均未配元宝 Cookie）→ `400 [auth_required] 视频号解析凭证缺失或已失效，请在设置中更新元宝 Cookie`；demo 改全局设置 `max_concurrent` → 403。
+- **线上隔离实测**：admin007 的 `GET /api/parse/history` 返回 20 条本人记录 / 6 个最近链接（含本次测试产生的视频号链接 `https://weixin.qq.com/sph/abc123XYZ`）；demo 的 `/api/parse/history` 仅 1 条本人种子记录 / 1 个链接（`https://www.bilibili.com/video/BV1xxxSEED1`），与 admin007 链接交集为空。**浏览器实测**：admin007 解析页含「视频号」文案与 6 个 `.link-chip`（含视频号链接首个）、设置页含「视频号 Cookie（腾讯元宝）」「yuanbao.tencent.com」「保存视频号 Cookie」与 4 个 `details.cookie-guide`；demo 解析页仅 1 个本人 chip、页面不含 `abc123XYZ`，设置页含视频号区块与「普通用户仅可配置个人 Cookie」提示。注：线上隔离在本次修复前也未能通过接口/浏览器复现跨用户泄露（与推断的边缘缓存根因一致，但缓存命中本身未被直接抓到）；本次发布后响应头已带 `no-store` 与 `Vary: X-Auth-Token...`，隔离在接口层与浏览器层均验证通过。
+- **线上数据现状**：3 用户（`admin007`/`demo`/`abc12345`）、9 任务、4 文件，`bili:shared`/`quark:shared` 保留；本次线上验证在 admin007 名下新增了 1 条 `sph` 解析记录与 1 条解析提取记录（正常业务记录，未额外清理）；未在线上写入任何视频号 Cookie、未创建下载任务。
+- **未在线上验证（如实说明）**：真实元宝 Cookie 保存与解析下载（线上未写入真实个人 Cookie，避免污染交付数据）；`/api/parse/sph` 成功解析与下载（云端对 `yuanbao.tencent.com` / `channels.weixin.qq.com` 的可达性与频控以用户真实 Cookie 实测为准）；浏览器端可见的 CDN 缓存行为是否与推断一致（未直接抓到旧版本缓存命中）。
+
+### 8.15 视频号线上真实解析失败修复：HTTP 201 与匿名公开信息兜底（2026-12-29 晚，**第六轮已重新发布**）
+
+**背景**：用户提交真实视频号分享链接（`https://weixin.qq.com/sph/AV7qwyDmKy`，标题「评上院士我能适应吗#博士#吉他弹唱#天下#歌曲改编」、作者「请叫我仁博」）后，卡片未能给出清晰度/下载入口并出现接口异常提示。经本机对官方接口实测定位根因并修复。
+
+**根因（实测确认）**：
+1. `POST https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info` 正常响应为 **HTTP 201 Created**；旧代码 `if r.status_code != 200: raise api_changed` 把 201 当异常，真实用户即使有元宝 Cookie 也会得到 `[api_changed] 视频号预览接口返回异常状态 HTTP 201`。
+2. 作者昵称在 `data.authorInfo.nickname`，旧代码只读 `feedInfo.contact`/`objectDesc.contact` 等 → 作者显示 `-`；封面未回退 `data.coverUrl`/`authorInfo.headImgUrl`。
+3. 匿名模式实测：`POST get_feed_info` body `{"baseReq":{"generalToken":""},"shortUri":"<id>"}`（`shortUri` 仅接受纯 id；传整条 URL 或 `sph/<id>` 返回 `{"data":{"errMsg":{"type":2,"title":"此内容暂时无法播放"}},"errCode":0}`），响应 **HTTP 201**，结构 `data.authorInfo`（`nickname`/`headImgUrl`）+ `data.feedInfo`（`description`/`coverUrl`/`picInfo`/`createtime`/点赞评论数等），**无 `objectDesc.media`、无视频直链、无时长/宽高/大小**；图集仅 `picInfo`。匿名实测 `https://weixin.qq.com/sph/AV7qwyDmKy` → 标题「评上院士我能适应吗#博士#吉他弹唱#天下#歌曲改编」、作者「请叫我仁博」、封面 `https://finder.video.qq.com/...`、`qualities=[]`。
+
+**修复**：
+- `backend/app/adapters/sph.py`：`_ok_status(status) -> status in (200, 201)` 用于 `get_parse_result`/`get_feed_info`；`_fetch_feed_info` 返回整个 `data`（含 `authorInfo`/`feedInfo`），`errMsg` 为 dict 时取 `title`；`_extract_author`/`_extract_cover` 兼容 `data.authorInfo`/`data.coverUrl`；新增 `_extract_pic_list`、`_desc_meta`、`_probe_detail`、`_short_uri`、`_anon_feed_meta`、`_public_anon_meta`；`_extract_qualities` 兼容多路径直链并保持 `h264 → default → h265` 顺序；`probe` 在授权响应无视频流或 feed 返回 `api_changed`（非直链非法、非 401/403、非网络错误）时匿名兜底：返回公开基础信息，`qualities=[]`、`has_playable=False`、`auth_hint` 提示元宝 Cookie 失效/需更新，**不伪造可下载性**；有 `picInfo` 无视频流 → `unsupported`「该视频号内容为图集（N 张图片），当前仅支持视频号视频下载」；直链校验失败（消息以「视频直链」开头）与 401/403/网络错误不兜底；`_probe_full`（下载阶段）不兜底。
+- `backend/app/routers/parse.py`：`parse_sph` 返回增加 `has_playable`；操作日志 detail 区分「解析成功（视频 N 档）」与「仅公开基础信息（未取得视频流，需更新元宝 Cookie）」。
+- `frontend/src/views/ParseView.vue`：`qualities` 为空时显示 warning 提示（`auth_hint` 或默认文案）而非空清晰度组；徽章「视频号 · 公开分享视频」/「视频号 · 仅公开基础信息」；`footHint` 提示需更新元宝 Cookie；`canCreate` 仍要求至少一档清晰度，不提供下载入口。`npm run build` 后清空重建 `web/`（新入口 `assets/index-vG5ax4uL.js`，`web/assets` 23 个文件，与 `frontend/dist` 逐文件一致）。
+- `tests/test_sph.py`：`_handler_factory` feed 默认 **201**（保留 200 兼容）；新增 `test_feed_201_author_album_and_fallback`（A–G）。
+
+**本地测试结果（2026-12-29 晚）**：
+- `tests/test_sph.py`：**PASS 152 / FAIL 0**。
+- 回归（`LINKHUB_SKIP_NET=1`）：`test_core.py` **154/0**、`test_douyin.py` **117/0**（离线）、`test_share_and_ticket.py` **24/0**、`test_aria2_bootstrap.py` **31/0**。
+- 本机 8000 冒烟（新构建）：首页入口 `assets/index-vG5ax4uL.js`、静态资源 200；`POST /api/parse/sph` 非法域名 `400 [invalid] 仅支持视频号分享链接（weixin.qq.com/sph/...），不支持域名：example.com`、无元宝 Cookie `400 [auth_required] 视频号解析凭证缺失或已失效，请在设置中更新元宝 Cookie`；`POST /api/parse/extract` 识别 `sph/supported`；demo 浏览器登录进入 `/parse`：`chips=1`、无控制台错误。冒烟写入的 1 条解析记录、会话/登录/操作日志已清理，本地库恢复为 3 用户 / 9 任务 / 4 文件 / 27 解析记录（`integrity_check=ok`、`foreign_key_check=[]`）。
+
+**第六轮发布与线上核验（2026-12-29 22:33，用户明确要求「要的就是上线版本」后发布）**：
+- `workbuddy_sites_deploy` 成功：`verified=true`、`deployedAs=http-service`、`sandboxId=a5fd3sodvcn35qxkwvox22dne6nb3shhlyrzncqa`，分享链接不变 `https://linkhub-download.app.workbuddy.host/?sharecode=6FSIXRNIAA`；线上首页入口已为 `assets/index-vG5ax4uL.js`（含 201 修复）。
+- 线上 `GET /api/settings`（admin007）：`Cache-Control: no-store, no-cache, must-revalidate, private, max-age=0`、`Pragma: no-cache`、`Expires: 0`、`Vary: X-Auth-Token, Authorization, Cookie`；`has_wechat_cookie=false`、`effective_wechat_cookie_source=none`（线上未配置任何视频号 Cookie）。
+- `POST /api/parse/sph` 真实链接 `https://weixin.qq.com/sph/ADQ85uxBMl`（admin007，无元宝 Cookie）→ `400 [auth_required] 视频号解析凭证缺失或已失效，请在设置中更新元宝 Cookie`（不再出现旧的 `HTTP 201` 异常）；非法域名 → `400 [invalid] 仅支持视频号分享链接（weixin.qq.com/sph/...），不支持域名：example.com`；`POST /api/parse/extract` 识别 `sph/supported`。
+- 隔离复核：demo 的 `/api/parse/history` 仍仅 1 条本人记录（`BV1xxxSEED1`）；admin007 解析历史 20 条（含用户提交的 `sph/ADQ85uxBMl`）。
+- 前端 chunk 核验：线上 `assets/ParseView-CE5e0gSs.js` 含「仅公开基础信息」（2 处）、「视频号 · 公开分享视频」、「更新元宝 Cookie」、「auth_hint」；入口 `assets/index-vG5ax4uL.js` 引用 `ParseView-CE5e0gSs.js` 与 `SettingsView-k80KiA19.js`（静态资源需带 `sharecode` cookie 访问，返回 200）。
+- Cookie 路径线上核验：admin007 保存临时假元宝 Cookie → `has_wechat_cookie=true`、`wechat_cookie_masked='hy_use...test（共58字符）'`、`effective_wechat_cookie_source=user`；`POST /api/parse/sph` 真实链接 → `400 [auth_required] 视频号解析凭证缺失或已失效，请在设置中更新元宝 Cookie`（走授权路径且无效 Cookie 正确归类，非 HTTP 201 异常）；随后 `DELETE /api/settings/cookie/wechat` 清除（`has_wechat_cookie=false`、`effective_wechat_cookie_source=none`），操作日志 2 条（保存/清除，脱敏），未保留测试 Cookie。
+
+**未验证 / 待验证（如实说明）**：① 线上 `admin007`/`demo` 均未配置元宝 Cookie，无 Cookie 解析按规格返回 `[auth_required]`，需用户在设置页保存真实腾讯元宝 Cookie；② 真实元宝 Cookie 授权模式下 `data.objectDesc.media` 是否返回 `h264/default/h265` 直链与作者昵称回退**待验证**；③ 匿名兜底与图集 `unsupported` 在真实链路中的分流（mock 覆盖 + 本机匿名实测，线上待真实 Cookie 复核）**待验证**；④ 下载阶段重新解析取最新直链与落盘仍未经真实 Cookie 验证（待验证）。
+
+### 8.16 线上 Cookie 每次重新登录消失的根因与修复：发布覆盖 SQLite（2026-12-29 晚，**已重新发布，第七轮**）
+
+**现象**：用户在线上保存抖音 Cookie / 视频号（腾讯元宝）Cookie 后，退出或重新登录（或一段时间后）设置页又显示「未配置」。
+
+**排查（本机 + 线上数据 + 发布日志交叉核对）**：
+- 登录逻辑不触碰 Cookie：`auth.py` `login()` 只创建新会话，`logout()` 只删当前 session；Cookie 存在 `settings` 表 `cookies` JSON（`douyin:<uid>` / `wechat:<uid>`，Fernet 加密，密钥 `data/.secret_key`）。线上实测同库保存 → 退出 → 重登 → 换新会话：`has_douyin_cookie`/`has_wechat_cookie` 均为 `true`（`effective=user`）。
+- 线上操作日志 113 条 ≈ 本地 102 + 本次测试新增 11 条；线上解析记录 28 = 本地 27 + 今晚线上 1 条 `sph/ADQ85uxBMl`；但线上 `cookies` 设置与本地快照完全一致（仅 `bili:1/quark:1/bili:3/bili:shared/quark:shared`，`douyin:*`、`wechat:*` 均无）——**线上 DB 被本地 `data/linkhub.db` 覆盖**。
+- 发布日志（`sites-deploy-20261229.log`）：每次 `deploy` 上传工作区压缩包（含本机 `data/linkhub.db`、`data/.secret_key`、`downloads/`），在沙箱 `cd /workspace && tar -xzf site-bundle.tar.gz` 直接解压覆盖；应用此前固定 `DATA_DIR = 项目根/data`（=`/workspace/data`），因此每次发布都把线上 DB 换成本机库，线上保存的 Cookie 随之丢失。**不是用户操作或登录 Bug。**
+
+**修复（`backend/app/config.py`）**：
+- `resolve_runtime_dirs()`：Linux 且项目根为 `/workspace` 时，`DATA_DIR → /workspace/runtime/data`、`DOWNLOAD_DIR → /workspace/runtime/downloads`（发布包外持久目录）；`LINKHUB_DATA_DIR`/`LINKHUB_DOWNLOAD_DIR` 最优先，`LINKHUB_RUNTIME_DIR` 可显式指定。Windows 本机与非 `/workspace` 目录不变。
+- `_migrate_legacy_runtime_data()`：云端首次启用 runtime 时一次性复制旧版 `/workspace/data/linkhub.db`、`.secret_key`、`logs/`、`/workspace/downloads/` 到 runtime（不覆盖 runtime 已存在文件），成功写 `runtime/.migrated`；之后发布不再触碰 runtime 数据。`get_settings()` 原有 `download_root` 不存在回退 `DOWNLOAD_DIR` 的逻辑使云端迁移后自动使用 `/workspace/runtime/downloads`。
+
+**测试**：`tests/test_core.py` 新增 `test_runtime_dirs_and_legacy_migration`（11 项）→ **165 通过 / 0 失败**；回归 `test_sph.py` 152/0、`test_douyin.py` 117/0（离线）、`test_share_and_ticket.py` 24/0、`test_aria2_bootstrap.py` 31/0。本机模拟 `LINKHUB_RUNTIME_DIR` 启动：DB（237568 B，3 用户/9 任务）、`.secret_key`、`downloads/{bilibili,bt,quark}` 正确迁移，`.migrated` 生成。
+
+**第七轮发布与线上核验（2026-12-29 晚）**：
+- `workbuddy_sites_deploy` 成功：`verified=true`、`deployedAs=http-service`、`sandboxId=a5fd3sodvcn35qxkwvox22dne6nb3shhlyrzncqa`，分享链接不变 `https://linkhub-download.app.workbuddy.host/?sharecode=6FSIXRNIAA`。
+- 线上 `GET /api/settings`（admin007）：`download_root=/workspace/runtime/downloads`（首次迁移生效、`download_root` 已回退 runtime）；`has_bili_cookie=true`、`has_quark_cookie=true`、`has_douyin_cookie=false`、`has_wechat_cookie=false`、`effective_wechat_cookie_source=none`。
+- `/api/parse/env` → `{"ytdlp": true, "aria2": true, "ffmpeg": true}`；`/api/tasks` 9、`/api/files` 4（`abs_path` 以 `/workspace/runtime/downloads/` 开头、`exists=true`）、`/api/logs/parses` 27、`/api/logs/ops` 108、`/api/logs/login` 44。
+- 一次性迁移重置说明：迁移源 `/workspace/data/linkhub.db` 在解压时已被发布包覆盖，此前 14:34 线上产生的 1 条视频号解析记录（`sph/ADQ85uxBMl`）与 14:38–14:44 的部分操作/登录日志未进入 runtime；此后 runtime 不在发布包内，不再被覆盖。
+- 本窗口线上核验时曾临时保存并立即清除 admin007 的假抖音/假元宝 Cookie（保存前已确认线上 `has_douyin_cookie=false`/`has_wechat_cookie=false`，未覆盖真实 Cookie；清除后 `has_*_cookie=false`、`effective=none`，操作日志有记录）。
+
+**待验证（如实说明）**：① 用户在线上重新保存真实抖音 Cookie 与视频号（腾讯元宝）Cookie 后，退出/重新登录/等待，设置页仍为已配置（`has_*_cookie=true`、`effective=user`）；② **下一次重新发布**后仍保留（runtime 不被覆盖）；③ 真实元宝 Cookie 授权解析与下载（`objectDesc.media` 档位与 `downloads/sph/` 落盘）。
+
+### 8.17 视频号「有元宝 Cookie 仍 0 档位、无法创建任务」修复：exportId 误用 `wx_export_id`（2026-12-29 晚，**已重新发布，第八轮**）
+
+- **现象（用户截图）**：视频号卡片显示「视频号 · 公开分享视频」「已配置元宝 Cookie」「清晰度（0 个可用）」「该视频未返回可下载视频流」，蓝色「视频直链有时效」提示仍在，「确认创建」置灰 → 无法创建任务、无法下载。
+- **线上取证**：`GET /api/settings`（admin007）：`has_wechat_cookie=true`、`wechat_cookie_masked='_qimei...7091（共1584字符）'`、`effective_wechat_cookie_source=user`、`has_douyin_cookie=true`、`download_root=/workspace/runtime/downloads`；`POST /api/parse/sph` 对 `AH6u6IvXxS`、`ADQ85uxBMl` 均 200 但 `qualities=[]`、`has_playable=false`、`cookie_source=user`、`auth_hint="元宝/视频号接口返回异常（视频号预览接口未返回 feedInfo：此内容暂时无法播放），…请更新元宝 Cookie 后重试"`；操作日志 `probe_sph success 仅公开基础信息`；同刻抖音解析正常（2 档）。→ **Cookie 有效，不是凭证问题**。
+- **根因**：`backend/app/adapters/sph.py` 中 `_parse_result_url()` 返回 `(wx_export_id, token, eid)`，`_fetch_feed_info()` 把 **`wx_export_id` 当 `exportId`** 放入 `get_feed_info` 请求体；`eid`（元宝 `data.playable_url` 的查询参数）只用于 Referer。上游多份实测资料（`ltaoo/wx_channels_download`、`weize868/shipinhao-video-download`、`ucmao/media-parser`、`lifei6671/video-downloader`）一致确认：**`exportId` 必须取 `playable_url` 的 `eid`，不能用 `wx_export_id`**（前缀相同、后半段不同；用错即 HTTP 201 + 空 feed + `data.errMsg={"type":2,"title":"此内容暂时无法播放"}`）。本机匿名实测用 `exportId=sceneInfo.dynamicExportId` + 空 token 复现了同型 `type=2` 响应。原代码把该响应包成 `api_changed` 再匿名兜底 → `qualities=[]` + 误导性 `auth_hint`（「请更新元宝 Cookie」）。
+- **次因**：用户截图渲染为旧版前端（「清晰度（0 个可用）」+ 时效提示框）与当前线上构建 `ParseView-CE5e0gSs.js`（`qualities=[]` 显示 `auth_hint` 警告、徽章「仅公开基础信息」）不符 → 判断为浏览器缓存旧 `index.html`/旧 chunk（静态 HTML 此前无禁缓存头）。
+- **修复**：
+  1. `sph.py` `_parse_result_url()` 返回 `(eid, token, wx_export_id)`；`eid` 或 `token` 缺失 → `api_changed`（不再静默让 `eid` 为空）；`_fetch_feed_info()` 请求体 `exportId` 与 Referer 均用 `eid`；`_probe_detail` 的 `"export_id"` 改为 `eid`（调度器 `opts["export_id"]` 语义同步）；空 feed + `data.errMsg.title`（如「此内容暂时无法播放」）→ `invalid`「该视频号内容暂不可播放（…），可能为内容受限、已删除，或元宝 Cookie 登录账号无权查看该视频」；无有效 msg → `api_changed`；登录语义 → `auth_required`。
+  2. `main.py`：SPA 入口 HTML（`/`、`/index.html`、前端路由回退）加 `Cache-Control: no-store, no-cache, must-revalidate, private, max-age=0`、`Pragma: no-cache`、`Expires: 0`；`/assets/*` 保持可缓存。TestClient 实测 `/`、`/index.html`、`/some/spa/route` 带 no-store，`/assets/*.js` 不带。
+  3. `tests/test_sph.py`：feed 请求体断言 `exportId == "EID456"`（`eid`，非 `EXP999`）；断言请求/Referer 不出现 `EXP999`；新增缺 `eid` → `api_changed`、`errMsg.type=2` → `invalid`、空 `errMsg` → `api_changed`。
+- **本地测试**：`test_sph.py` **155/0**、`test_core.py` **165/0**、`test_douyin.py` **117/0**（离线）、`test_share_and_ticket.py` **24/0**、`test_aria2_bootstrap.py` **31/0**。本机直连真实 `get_feed_info`（占位/错误 id + 空 token）返回 `[invalid] 该视频号内容暂不可播放（此内容暂时无法播放）…`。
+- **第八轮发布与线上核验（2026-12-29 23:3x，用户「所有的都直接改线上版本就行」后发布）**：`workbuddy_sites_deploy` 成功（`verified=true`、`deployedAs=http-service`、同 `sandboxId`、分享链接不变 `https://linkhub-download.app.workbuddy.host/?sharecode=6FSIXRNIAA`）。首次发布后发现响应体缺 `has_playable`（`parse_sph` 仅写日志/记录未回填响应），补 `data["has_playable"] = bool(data.get("qualities"))` 并复跑 `test_sph.py` 155/0 后再次发布（配置/任务/文件均保留）。
+  - 线上 `GET /?sharecode=6FSIXRNIAA`：`Cache-Control: no-store, no-cache, must-revalidate, private, max-age=0`、`Pragma: no-cache`、`Expires: 0`，入口 `assets/index-vG5ax4uL.js`；`GET /assets/index-vG5ax4uL.js` 200 且无 no-store。
+  - 线上 `GET /api/settings`（admin007）：`has_wechat_cookie=true`、`has_douyin_cookie=true`、`download_root=/workspace/runtime/downloads` → 第八轮两次发布后 Cookie 与 runtime 数据均保留（第七轮修复生效）。
+  - 线上 `POST /api/parse/sph`（admin007，真实元宝 Cookie）：`https://weixin.qq.com/sph/AH6u6IvXxS` 与 `ADQ85uxBMl` 均 200，`title=评上院士我能适应吗#博士#吉他弹唱#天下#歌曲改编`、`uploader=请叫我仁博`、`has_cookie=true`、`cookie_source=user`、`has_playable=true`、`qualities=[h264(默认优先,best), h265]`、`auth_hint` 为空、`cover` 指向 `finder.video.qq.com`；操作日志 `解析成功：…（视频 2 档）`。
+  - 端到端下载：`POST /api/parse/confirm`（sph，`quality_id=h264`）→ 任务 `T-b78d456d59c4` `completed`/`progress=100`/`file_name=…_h264.mp4`/`total_size=2637968`；`/api/files` 登记 `source_type=sph`、`abs_path=/workspace/runtime/downloads/sph/…_h264.mp4`、`exists=true`；`/api/tasks` 10、`/api/files` 4（二次发布后保留）。
+- **待验证（如实说明）**：① 真实授权响应 `duration=0`、`width=0`、`height=0`（卡片显示 `-`）——上游实测授权 `feedInfo` 可能不含时长/分辨率字段，当前如实呈现不伪造；② h265 档位下载未单独实测（默认 h264 已实测）；③ 图集 `mediaType=2` / 私密 / 需特定权限视频的真实错误文案待遇到时复核；④ 用户浏览器若仍显示旧卡片，需 `Ctrl+F5` 强制刷新（首页 HTML 已加 no-store）。
+### 8.18 平台共享 Cookie 四平台（B站/夸克/抖音/视频号）+ 逐平台共享开关（2026-12-29，**本地实现并测试通过；待发布**）
+
+- **用户需求**：「平台共享 Cookie，b站，夸克，抖音，视频号四个 cookie，管理员可以选择是否共享给全部用户，普通用户不配置自己的 cookie 的话，默认使用管理员共享的 cookie」。
+- **原缺口**：共享只有总开关 `share_platform_cookies`，无逐平台开关；`cookie_store.SHARED_KEYS` 缺 `wechat:shared`；`SettingsUpdateReq` 缺 `wechat_cookie_shared`；设置页共享卡片无视频号；403 越权校验未覆盖 `wechat_cookie_shared` / `share_cookie_kinds` / `clear_cookie_shared`。
+- **修复/实现**：
+  1. `cookie_store.py`：`COOKIE_KINDS=("bili","quark","douyin","wechat")`、`SHARED_KEYS` 含 `wechat:shared`；共享开关 JSON 升级为 `{"enabled": bool, "kinds": {"bili": bool, ...}}`（兼容旧 `{"enabled": true}`，缺省 `kinds` 跟随总开关）；`is_shared_enabled(factory, kind=None)` 与 `set_shared_enabled(flag, kind=None, factory=None)`（切总开关清空 `kinds`）；`resolve_cookie` 规则：个人优先 → `"user"`；否则共享可解密且（超管本人 或（总开关开 且 该平台开关开））→ `"shared"`；否则 `"none"`；调度器 `resolve_cookie_for_user_id` 复用同一规则。
+  2. `schemas.py`：`SettingsUpdateReq` 新增 `wechat_cookie_shared`、`share_cookie_kinds`、`clear_cookie_shared`。
+  3. `routers/settings.py`：`GET` 新增 `share_cookie_kinds`、`wechat_cookie_shared_masked`、`has_wechat_cookie_shared`；`PUT` 的 `shared_keys` 含 7 键（非超管 403），超管可写四平台共享密文、总开关、逐平台开关（未传总开关且任一平台 True 且总开关未开 → 自动开总开关）、`clear_cookie_shared`；日志用中文平台名且不含明文。
+  4. `SettingsView.vue`：四平台 v-for 共享卡片（含视频号），每平台「共享给全部用户」复选框 + 保存/清除共享 + 已配置徽章 + 脱敏值；顶部总开关与四平台状态徽章（未配置/共享中/不共享）；保存/勾选自动附带开总开关或该平台开关；普通用户只读提示；Cookie 说明文案补视频号与共享回落规则。
+  5. `ParseView.vue`：`cookie_source==='shared'` 时徽章/提示显示「已使用平台共享 Cookie / 已使用平台共享元宝 Cookie /（平台共享）」。
+- **本地测试（`LINKHUB_SKIP_NET=1`）**：`test_share_and_ticket.py` **57/0**（新增 33：四平台共享保存、逐平台 `share_cookie_kinds` 关闭/恢复、自动开总开关、总开关关闭/恢复、清除单平台共享、普通用户 403×5、脱敏、未知平台忽略、个人优先）；`test_douyin.py` **127/0**（新增 10：`wechat:shared`、`is_shared_enabled`/`set_shared_enabled` 语义、总开关清空 `kinds`、逐平台关闭/恢复、超管不受平台开关影响）；`test_sph.py` **172/0**（新增 17：视频号共享保存 → 普通用户 `effective_wechat_cookie_source=shared`、u2 用共享 Cookie 解析成功且 `cookie_source=shared`、适配器收到解密后的共享 Cookie、个人优先、关闭视频号共享 → u2 400 `[auth_required]`、超管仍可用、恢复、普通用户 403×3、清除共享）；`test_core.py` **165/0**；`test_aria2_bootstrap.py` **31/0**。
+- **前端构建与本机冒烟**：`npm run build` 成功；`web/` 清空重建 23 个资源文件，入口 `assets/index-t47SSxNw.js`、`SettingsView-BrYfHWX0.js`、`ParseView-DKBTgFpv.js`；临时实例 TestClient/httpx 冒烟：`GET /api/settings` 新字段齐全、`PUT` 四平台共享 + `share_cookie_kinds` 后总开关自动 True、`has_*_cookie_shared=true`、脱敏且无明文；Playwright（`channel="chrome"` headless，admin007）打开设置页：4 张共享卡片（B站/夸克/抖音/视频号）、5 个复选框（总开关 + 4 平台）、徽章「共享已开启 / B站共享中 / 夸克共享中 / 抖音不共享 / 视频号共享中」渲染正确，无页面脚本错误。
+- **待验证（如实）**：① **尚未发布到线上**（线上仍为第八轮 `index-vG5ax4uL.js`，无新字段与视频号共享卡片）；② 线上管理员尚未配置任何平台共享 Cookie，需发布后逐一粘贴四平台共享 Cookie 并勾选共享；③ 真实共享 Cookie 跨用户解析/下载（视频号共享元宝、抖音共享）待线上普通用户实测。
+
+### 8.19 管理员个人 Cookie 一键复制为平台共享 + 第九轮发布线上生效（2026-12-30 凌晨）
+
+- 用户要求：先「发布线上」（第九轮，已执行），再「共享cookie你帮我填上原本管理员的个人cookie」。
+- 实现：`PUT /api/settings` 新增 `mirror_admin_cookie_to_shared`（`true` 或平台列表；仅超管，已计入 `shared_keys` → 普通用户 403）：服务端读取超管自己的个人 Cookie 密文 → 解密 → 重新加密写入 `cookies[f"{kind}:shared"]`；未配置个人 Cookie 的平台保持未配置；复制成功后自动开总开关 + 已复制平台 `share_cookie_kinds=true` + 未复制平台置 `false`；显式 `share_cookie_kinds {kind:false}` 时该平台不共享；明文不出服务端。前端设置页新增「一键把管理员的个人 Cookie 复制为平台共享」按钮（二次确认 + 自动刷新）。
+- 测试：`test_share_and_ticket.py` **69/0**（新增 12 条镜像用例：只写已配置平台、未配置平台保持空、自动开总开关、逐平台开关、脱敏无明文、普通用户 wechat 回落 shared、指定平台镜像 + 显式不共享、普通用户 403）；`test_sph.py` 172/0、`test_douyin.py` 127/0、`test_core.py` 165/0、`test_aria2_bootstrap.py` 31/0。
+- 前端：`npm run build` 成功，`web/` 重建 23 文件，入口 `assets/index-BySAmR2_.js`。
+- 线上（第九轮）：`verified=true`、同 sandbox、同分享链接；`GET /` 入口 `assets/index-BySAmR2_.js`；admin007 执行 `mirror_admin_cookie_to_shared=true` → 200，四平台 `has_*_cookie_shared=true`、`share_platform_cookies=true`、`share_cookie_kinds` 全 true，脱敏 `buvid3...5137`/`b-user...sYnk`/`enter_...f5da`/`_qimei...7091` 与管理员个人 Cookie 一致；普通用户 demo（无个人 Cookie）`effective_*_cookie_source` 全 `shared`，真实解析：sph（`AH6u6IvXxS`，2 档）、bilibili（`BV1GJ411x7h7`，4 档）、douyin（`7705342612525419786`，3 档）、quark（`a9a5bc5c563f`，1 文件、`cookie_logged_in=True`）均 200 且 `cookie_source=shared`。
+- 待验证：① 线上普通用户用共享 Cookie **建任务并下载落盘**未逐平台实测（解析已实测，下载走同一 `resolve_cookie` 逻辑）；② 共享与管理员个人 Cookie 同源同过期，过期后需管理员重新保存个人 Cookie 并再次一键复制（或分别保存共享 Cookie）；③ 共享 Cookie 失效时沿用各平台原有错误文案。

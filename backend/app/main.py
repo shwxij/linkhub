@@ -13,11 +13,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import BASE_DIR, DOWNLOAD_DIR
 from .db import init_db
+from .middleware import NoStoreApiMiddleware
 from .routers import auth, dashboard, export, files, logs, parse, settings, tasks, users
 from .scheduler import start_scheduler
 
 app = FastAPI(title="LinkHub · 链接解析与下载任务管理系统", version="1.0.0")
 
+app.add_middleware(NoStoreApiMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -80,6 +82,17 @@ def health():
 # 前端静态资源（生产模式：vite build 产物；云沙箱发布时使用 web/ 目录）
 _DIST_CANDIDATES = [BASE_DIR / "frontend" / "dist", BASE_DIR / "web"]
 DIST = next((p for p in _DIST_CANDIDATES if (p / "index.html").is_file()), _DIST_CANDIDATES[0])
+_HTML_NO_STORE = "no-store, no-cache, must-revalidate, private, max-age=0"
+
+
+def _no_cache_html(resp: FileResponse) -> FileResponse:
+    """HTML 入口禁止浏览器/边缘缓存：index.html 引用带哈希的 chunk，旧 index.html 会继续加载旧前端。"""
+    resp.headers["Cache-Control"] = _HTML_NO_STORE
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
+
+
 if (DIST / "index.html").is_file():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
@@ -90,5 +103,8 @@ if (DIST / "index.html").is_file():
             return JSONResponse(status_code=404, content={"code": 404, "msg": "接口不存在", "data": None})
         f = DIST / full_path
         if full_path and f.is_file():
-            return FileResponse(f)
-        return FileResponse(DIST / "index.html")
+            resp = FileResponse(f)
+            if (f.suffix or "").lower() in (".html", ".htm"):
+                return _no_cache_html(resp)
+            return resp
+        return _no_cache_html(FileResponse(DIST / "index.html"))

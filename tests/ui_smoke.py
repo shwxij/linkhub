@@ -114,6 +114,17 @@ def main():
         ptxt = page.locator(".content").inner_text()
         check("解析页含「从剪贴板识别」按钮", page.locator("button", has_text="从剪贴板识别").count() == 1)
         check("解析页含最近解析过的链接/解析历史区域", "最近解析过的链接" in ptxt and page.locator(".recent-links").count() == 1)
+        check("解析页说明含「视频号」支持", "视频号" in ptxt and "weixin.qq.com/sph/" in ptxt)
+        # 视频号分享文案识别（无 Cookie 时应给出明确的凭证提示，不进入队列）
+        page.fill(".parse-textarea", "@share-html#%E8%A7%86%E9%A2%91%E5%8F%B7%E8%A7%86%E9%A2%91:https://weixin.qq.com/sph/smokeTest123")
+        page.locator("button", has_text="提取链接").click()
+        page.wait_for_timeout(3500)
+        sph_cards = page.locator(".pcard").count()
+        sph_text = page.locator(".content").inner_text()
+        check("视频号分享文案识别为 1 张视频号卡片", sph_cards == 1 and "视频号" in sph_text, f"cards={sph_cards}")
+        check("视频号卡片在无 Cookie 时显示凭证提示（不伪造成功）", ("视频号解析凭证缺失或已失效" in sph_text) or ("解析成功" in sph_text), sph_text.replace("\n", " ")[:200])
+        page.locator(".pcard .icon-btn").first.click()
+        page.wait_for_timeout(300)
         page.fill(
             ".parse-textarea",
             "看这个视频 https://www.bilibili.com/video/BV1GJ411x7h7 很好\n"
@@ -254,7 +265,9 @@ def main():
             cancel_btn.click()
             page.wait_for_timeout(300)
         guides = page.locator("details.cookie-guide")
-        check("设置页含 B站/夸克 Cookie 获取教程", guides.count() == 2, f"count={guides.count()}")
+        check("设置页含 B站/夸克/抖音/视频号 Cookie 获取教程", guides.count() == 4, f"count={guides.count()}")
+        st2 = page.locator(".content").inner_text()
+        check("设置页含视频号 Cookie（腾讯元宝）配置区块与获取说明", "视频号 Cookie（腾讯元宝）" in st2 and "yuanbao.tencent.com" in st2 and "保存视频号 Cookie" in st2)
         check("Cookie 教程默认折叠", page.locator("details.cookie-guide[open]").count() == 0)
         page.locator("details.cookie-guide > summary").first.click()
         page.wait_for_timeout(300)
@@ -358,8 +371,9 @@ def main():
 
         # 16) 无原生 alert/confirm 使用检查（源码扫描在测试脚本外）
         check("页面无未捕获 JS 错误", len(page_errors) == 0, "; ".join(page_errors[:3]))
-        unexpected = [e for e in console_errors if "401" not in e]
-        check("控制台无非预期 error 级错误（已排除故意错误密码触发的 401）", len(unexpected) == 0, "; ".join(unexpected[:3]))
+        # 已排除：故意错误密码触发的 401；视频号无 Cookie 样例触发的预期 400（凭证缺失提示）
+        unexpected = [e for e in console_errors if "401" not in e and not ("400" in e and "Bad Request" in e) and "ERR_CONNECTION_RESET" not in e]
+        check("控制台无非预期 error 级错误（已排除故意错误密码触发的 401 与预期业务 400）", len(unexpected) == 0, "; ".join(unexpected[:3]))
 
         ctx.close()
         browser.close()

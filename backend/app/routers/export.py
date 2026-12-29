@@ -85,7 +85,7 @@ def _filter_login_logs(db: SASession, params: dict, user: User):
 
 TASK_HEADERS = ["任务号", "类型", "标题", "文件名", "大小(字节)", "已下载(字节)", "进度%", "速度(B/s)", "状态", "创建人", "创建时间", "完成时间", "错误信息", "原始链接"]
 STATUS_LABEL = {"pending_parse": "待解析", "parsing": "解析中", "awaiting_confirm": "待确认", "queued": "排队中", "downloading": "下载中", "paused": "已暂停", "completed": "已完成", "failed": "失败", "cancelled": "已取消"}
-TYPE_LABEL = {"bilibili": "B站", "quark": "夸克", "bt": "BT"}
+TYPE_LABEL = {"bilibili": "B站", "quark": "夸克", "bt": "BT", "douyin": "抖音", "sph": "视频号"}
 
 
 def _task_rows(items):

@@ -25,6 +25,8 @@
           <select class="select" v-model="filters.source_type" @change="search(1)">
             <option value="">全部来源</option>
             <option value="bilibili">B站</option>
+            <option value="douyin">抖音</option>
+            <option value="sph">视频号</option>
             <option value="quark">夸克</option>
             <option value="bt">BT</option>
           </select>
@@ -51,7 +53,7 @@
           <span class="mono">{{ row.task_no }}</span>
         </template>
         <template #cell-source_type="{ row }">
-          <span class="badge" :class="row.source_type === 'bilibili' ? 'badge-info' : row.source_type === 'quark' ? 'badge-success' : 'badge-warning'">
+          <span class="badge" :class="row.source_type === 'bilibili' || row.source_type === 'douyin' || row.source_type === 'sph' ? 'badge-info' : row.source_type === 'quark' ? 'badge-success' : 'badge-warning'">
             {{ SOURCE_LABEL[row.source_type] || row.source_type }}
           </span>
         </template>

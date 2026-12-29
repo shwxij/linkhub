@@ -44,6 +44,8 @@
               <option value="">全部类型</option>
               <option value="mixed">文本提取</option>
               <option value="bilibili">B站</option>
+              <option value="douyin">抖音</option>
+              <option value="sph">视频号</option>
               <option value="quark">夸克</option>
               <option value="bt">BT</option>
             </select>
@@ -164,7 +166,7 @@ const modules = ref([])
 const exporting = ref(false)
 const exportOpen = ref(false)
 
-const SOURCE_LABEL = { mixed: '文本提取', bilibili: 'B站', quark: '夸克', bt: 'BT' }
+const SOURCE_LABEL = { mixed: '文本提取', bilibili: 'B站', douyin: '抖音', sph: '视频号', quark: '夸克', bt: 'BT' }
 
 const filters = reactive({
   module: '',
